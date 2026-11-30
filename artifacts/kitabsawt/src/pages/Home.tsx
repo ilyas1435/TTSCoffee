@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { CreateJobForm } from "@/components/CreateJobForm";
 import { JobsSection } from "@/components/JobsSection";
+import { APP_VERSION } from "@/app-version";
 import { Headphones, Moon, Sun, Pencil, Check, X } from "lucide-react";
 
 const FilesSection = lazy(async () => {
@@ -146,6 +147,13 @@ export function Home() {
           </h1>
           <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold tracking-wide">
             TTS
+          </span>
+          <span
+            className="text-[10px] text-muted-foreground font-medium"
+            aria-label={`Version ${APP_VERSION}`}
+            title={`Version ${APP_VERSION}`}
+          >
+            v{APP_VERSION}
           </span>
           <ThemeToggle />
         </div>

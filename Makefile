@@ -1,7 +1,7 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -euo pipefail -c
 
-PNPM := corepack pnpm
+PNPM ?= $(shell if command -v corepack >/dev/null 2>&1; then printf 'corepack pnpm'; elif command -v pnpm >/dev/null 2>&1; then printf 'pnpm'; else printf 'corepack pnpm'; fi)
 API_PORT ?= 8081
 WEB_PORT ?= 8080
 
@@ -9,7 +9,7 @@ WEB_PORT ?= 8080
 
 install:
 	@node -e 'const [major,minor]=process.versions.node.split(".").map(Number); if (major < 22 || (major === 22 && minor < 12)) { console.error("Node.js >=22.12 is required. Run: nvm install 24 && nvm use 24"); process.exit(1); }'
-	@command -v corepack >/dev/null || { echo "Install Node.js 24 with nvm first."; exit 1; }
+	@command -v pnpm >/dev/null || command -v corepack >/dev/null || { echo "Install Node.js 24 with nvm first."; exit 1; }
 	if ! command -v ffmpeg >/dev/null || ! python3 -c 'import venv' >/dev/null 2>&1; then \
 		sudo apt-get update && sudo apt-get install -y ffmpeg python3-venv; \
 	fi
@@ -43,8 +43,11 @@ migrate-json:
 		$(PNPM) --filter @workspace/scripts run migrate:json
 
 run:
-	@[[ -f .env ]] || { echo "Run 'make install' first."; exit 1; }
-	@set -a; source .env; set +a; \
+	@set -a; \
+	inherited_session_secret="$${SESSION_SECRET:-}"; \
+	[[ ! -f .env ]] || source .env; \
+	SESSION_SECRET="$${inherited_session_secret:-$${SESSION_SECRET:-}}"; export SESSION_SECRET; \
+	set +a; \
 	export PATH="$(CURDIR)/.venv/bin:$$PATH"; \
 	PORT=$(API_PORT) $(PNPM) --filter @workspace/api-server run dev & API_PID=$$!; \
 	API_PROXY_TARGET="http://127.0.0.1:$(API_PORT)" PORT=$(WEB_PORT) BASE_PATH=/ \

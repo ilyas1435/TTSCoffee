@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_PATH="$(readlink -f "${BASH_SOURCE[0]}")"
+REPO_ROOT="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+STATE_NAME="$(basename "$REPO_ROOT")"
+STATE_DIR="${TTSCF_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ttscf}"
+PID_FILE="$STATE_DIR/$STATE_NAME.pid"
+LOG_FILE="$STATE_DIR/$STATE_NAME.log"
+API_PORT="${TTSCF_API_PORT:-${API_PORT:-8081}}"
+WEB_PORT="${TTSCF_WEB_PORT:-${WEB_PORT:-8080}}"
+
+read_version() {
+  if command -v node >/dev/null 2>&1; then
+    node -e 'process.stdout.write(require(process.argv[1]).version)' "$REPO_ROOT/package.json"
+  elif command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8"))["version"],end="")' "$REPO_ROOT/package.json"
+  else
+    echo "Install Node.js or Python 3 to read the app version." >&2
+    return 1
+  fi
+}
+
+APP_VERSION="$(read_version)"
+
+read_pid() {
+  [[ -f "$PID_FILE" ]] || return 1
+  local pid
+  read -r pid < "$PID_FILE" || return 1
+  [[ "$pid" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$pid"
+}
+
+process_group_running() {
+  local pid
+  pid="$(read_pid)" || return 1
+  kill -0 -- "-$pid" 2>/dev/null
+}
+
+clear_stale_pid() {
+  if [[ -f "$PID_FILE" ]] && ! process_group_running; then
+    rm -f "$PID_FILE"
+  fi
+}
+
+install_cli() {
+  local user_bin="$HOME/.local/bin"
+  local target="$user_bin/ttscf"
+  mkdir -p "$user_bin"
+  if [[ -e "$target" && ! -L "$target" ]]; then
+    echo "$target already exists and is not a symlink; refusing to overwrite it." >&2
+    return 1
+  fi
+  ln -sfn "$SCRIPT_PATH" "$target"
+
+  local bashrc="$HOME/.bashrc"
+  if ! grep -Fq 'export PATH="$HOME/.local/bin:$PATH"' "$bashrc" 2>/dev/null; then
+    printf '\n# KitabSawt command-line shortcut\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$bashrc"
+  fi
+  export PATH="$user_bin:$PATH"
+  echo "Installed ttscf in $target."
+  echo "Run 'source ~/.bashrc' once in this shell to enable the shortcut."
+}
+
+ensure_node() {
+  local version major minor
+  if command -v node >/dev/null 2>&1; then
+    version="$(node -p 'process.versions.node')"
+    IFS=. read -r major minor _ <<< "$version"
+    if (( major > 22 || (major == 22 && minor >= 12) )); then
+      return 0
+    fi
+  fi
+
+  local nvm_script="${NVM_DIR:-$HOME/.nvm}/nvm.sh"
+  if [[ -f "$nvm_script" ]]; then
+    # shellcheck disable=SC1090
+    source "$nvm_script"
+    nvm install 24
+    nvm use 24
+  fi
+
+  if ! command -v node >/dev/null 2>&1; then
+    echo "Node.js 24 is required. Install nvm, then run: nvm install 24 && nvm use 24" >&2
+    return 1
+  fi
+  version="$(node -p 'process.versions.node')"
+  IFS=. read -r major minor _ <<< "$version"
+  if (( major < 22 || (major == 22 && minor < 12) )); then
+    echo "Node.js >=22.12 is required; found $version." >&2
+    return 1
+  fi
+}
+
+start_app() {
+  clear_stale_pid
+  if process_group_running; then
+    echo "KitabSawt is already running (PID $(read_pid)); use 'ttscf status' or 'ttscf restart'."
+    return 0
+  fi
+  if [[ ! -d "$REPO_ROOT/node_modules" ]]; then
+    echo "Dependencies are missing. Run 'ttscf install' first." >&2
+    return 1
+  fi
+  if ! command -v setsid >/dev/null 2>&1; then
+    echo "The 'setsid' command is required to manage the background app process." >&2
+    return 1
+  fi
+
+  mkdir -p "$STATE_DIR"
+  : > "$LOG_FILE"
+  nohup setsid bash -c '
+    pid_file=$1
+    repo_root=$2
+    api_port=$3
+    web_port=$4
+    echo "$$" > "$pid_file"
+    cd "$repo_root"
+    API_PORT="$api_port" WEB_PORT="$web_port" exec make run
+  ' ttscf-run "$PID_FILE" "$REPO_ROOT" "$API_PORT" "$WEB_PORT" >> "$LOG_FILE" 2>&1 </dev/null &
+
+  local attempt
+  for attempt in {1..30}; do
+    if process_group_running &&
+      curl --silent --fail --max-time 2 "http://127.0.0.1:$WEB_PORT/" >/dev/null &&
+      curl --silent --fail --max-time 2 "http://127.0.0.1:$API_PORT/api/healthz" >/dev/null; then
+      echo "KitabSawt $APP_VERSION is running at http://localhost:$WEB_PORT"
+      echo "API health: http://localhost:$API_PORT/api/healthz"
+      return 0
+    fi
+    if [[ -f "$PID_FILE" ]] && ! process_group_running; then
+      rm -f "$PID_FILE"
+      echo "KitabSawt failed to start. Recent log output:" >&2
+      tail -n 60 "$LOG_FILE" >&2 || true
+      return 1
+    fi
+    sleep 1
+  done
+
+  echo "KitabSawt is still starting; inspect logs with 'ttscf logs'." >&2
+  return 1
+}
+
+stop_app() {
+  clear_stale_pid
+  if ! process_group_running; then
+    echo "KitabSawt is not running."
+    return 0
+  fi
+  local pid attempt
+  pid="$(read_pid)"
+  kill -TERM -- "-$pid" 2>/dev/null || true
+  for attempt in {1..15}; do
+    if ! kill -0 -- "-$pid" 2>/dev/null; then
+      rm -f "$PID_FILE"
+      echo "KitabSawt stopped."
+      return 0
+    fi
+    sleep 1
+  done
+  kill -KILL -- "-$pid" 2>/dev/null || true
+  rm -f "$PID_FILE"
+  echo "Stopped KitabSawt."
+}
+
+show_status() {
+  clear_stale_pid
+  if ! process_group_running; then
+    echo "KitabSawt is stopped."
+    return 1
+  fi
+  local pid
+  pid="$(read_pid)"
+  echo "KitabSawt $APP_VERSION is running (PID $pid)."
+  if curl --silent --fail --max-time 3 "http://127.0.0.1:$WEB_PORT/" >/dev/null &&
+    curl --silent --fail --max-time 3 "http://127.0.0.1:$API_PORT/api/healthz" >/dev/null; then
+    echo "Web and API are responding."
+    echo "Web: http://localhost:$WEB_PORT"
+  else
+    echo "The process is running, but a service is not responding yet."
+    echo "Logs: $LOG_FILE"
+    return 1
+  fi
+}
+
+update_app() {
+  local was_running=0
+  if process_group_running; then
+    was_running=1
+    stop_app
+  fi
+  if ! make -C "$REPO_ROOT" update; then
+    echo "Update failed. The app remains stopped; inspect the error above before restarting." >&2
+    return 1
+  fi
+  if (( was_running )); then
+    start_app
+  fi
+}
+
+show_help() {
+  cat <<'HELP'
+KitabSawt command line
+
+Usage: ttscf <command>
+
+  install   Install app dependencies and the ttscf shortcut
+  start     Start the web app and API in the background
+  stop      Stop the app
+  restart   Restart the app
+  status    Check app and API health
+  update    Pull GitHub changes, sync dependencies, and restart if needed
+  version   Print the current app version
+  logs      Follow the app log
+  help      Show this help
+HELP
+}
+
+command="${1:-help}"
+case "$command" in
+  install)
+    install_cli
+    ensure_node
+    make -C "$REPO_ROOT" install
+    ;;
+  start)
+    start_app
+    ;;
+  stop)
+    stop_app
+    ;;
+  restart)
+    stop_app
+    start_app
+    ;;
+  status)
+    show_status
+    ;;
+  update)
+    update_app
+    ;;
+  version|--version|-v)
+    echo "KitabSawt $APP_VERSION"
+    ;;
+  logs)
+    if [[ -f "$LOG_FILE" ]]; then
+      tail -n 80 -f "$LOG_FILE"
+    else
+      echo "No app log exists yet. Start KitabSawt with 'ttscf start' first."
+    fi
+    ;;
+  help|--help|-h)
+    show_help
+    ;;
+  *)
+    echo "Unknown command: $command" >&2
+    show_help >&2
+    exit 2
+    ;;
+esac

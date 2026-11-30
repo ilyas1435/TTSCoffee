@@ -1,0 +1,191 @@
+@import url('https://fonts.googleapis.com/css2?family=Noto+Sans+Arabic:wght@400;500;600;700&family=Plus+Jakarta+Sans:ital,wght@0,300;0,400;0,500;0,600;0,700;0,800;1,400&display=swap');
+@import "tailwindcss";
+@import "tw-animate-css";
+@plugin "@tailwindcss/typography";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --color-background: hsl(var(--background));
+  --color-foreground: hsl(var(--foreground));
+  --color-border: hsl(var(--border));
+  --color-input: hsl(var(--input));
+  --color-ring: hsl(var(--ring));
+
+  --color-card: hsl(var(--card));
+  --color-card-foreground: hsl(var(--card-foreground));
+  --color-card-border: hsl(var(--card-border));
+
+  --color-popover: hsl(var(--popover));
+  --color-popover-foreground: hsl(var(--popover-foreground));
+  --color-popover-border: hsl(var(--popover-border));
+
+  --color-primary: hsl(var(--primary));
+  --color-primary-foreground: hsl(var(--primary-foreground));
+  --color-primary-border: var(--primary-border);
+
+  --color-secondary: hsl(var(--secondary));
+  --color-secondary-foreground: hsl(var(--secondary-foreground));
+  --color-secondary-border: var(--secondary-border);
+
+  --color-muted: hsl(var(--muted));
+  --color-muted-foreground: hsl(var(--muted-foreground));
+  --color-muted-border: var(--muted-border);
+
+  --color-accent: hsl(var(--accent));
+  --color-accent-foreground: hsl(var(--accent-foreground));
+  --color-accent-border: var(--accent-border);
+
+  --color-destructive: hsl(var(--destructive));
+  --color-destructive-foreground: hsl(var(--destructive-foreground));
+  --color-destructive-border: var(--destructive-border);
+
+  --color-chart-1: hsl(var(--chart-1));
+  --color-chart-2: hsl(var(--chart-2));
+  --color-chart-3: hsl(var(--chart-3));
+  --color-chart-4: hsl(var(--chart-4));
+  --color-chart-5: hsl(var(--chart-5));
+
+  --color-sidebar: hsl(var(--sidebar));
+  --color-sidebar-foreground: hsl(var(--sidebar-foreground));
+  --color-sidebar-border: hsl(var(--sidebar-border));
+  --color-sidebar-primary: hsl(var(--sidebar-primary));
+  --color-sidebar-primary-foreground: hsl(var(--sidebar-primary-foreground));
+  --color-sidebar-primary-border: var(--sidebar-primary-border);
+  --color-sidebar-accent: hsl(var(--sidebar-accent));
+  --color-sidebar-accent-foreground: hsl(var(--sidebar-accent-foreground));
+  --color-sidebar-accent-border: var(--sidebar-accent-border);
+  --color-sidebar-ring: hsl(var(--sidebar-ring));
+
+  --font-sans: var(--app-font-sans);
+  --font-serif: var(--app-font-serif);
+  --font-mono: var(--app-font-mono);
+
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+:root {
+  --button-outline: rgba(99, 102, 241, 0.15);
+  --badge-outline: rgba(99, 102, 241, 0.08);
+  --opaque-button-border-intensity: -8;
+  --elevate-1: rgba(99, 102, 241, 0.04);
+  --elevate-2: rgba(99, 102, 241, 0.09);
+
+  /* ── Vibrant Modern Palette ── */
+  --background: 230 25% 97%;          /* Very light blue-white */
+  --foreground: 222 47% 11%;          /* Deep slate */
+
+  --card: 0 0% 100%;
+  --card-foreground: 222 47% 11%;
+  --card-border: 220 20% 88%;
+
+  --popover: 0 0% 100%;
+  --popover-foreground: 222 47% 11%;
+  --popover-border: 220 20% 88%;
+
+  --primary: 247 83% 61%;             /* Electric indigo #6366f1 */
+  --primary-foreground: 0 0% 100%;
+  --primary-border: rgba(99, 102, 241, 0.30);
+
+  --secondary: 199 89% 44%;           /* Vivid cyan #0891b2 */
+  --secondary-foreground: 0 0% 100%;
+  --secondary-border: rgba(8, 145, 178, 0.30);
+
+  --muted: 220 20% 94%;
+  --muted-foreground: 215 16% 47%;
+  --muted-border: rgba(0,0,0,0.06);
+
+  --accent: 247 60% 95%;              /* Soft indigo tint */
+  --accent-foreground: 247 83% 45%;
+  --accent-border: rgba(99,102,241,0.15);
+
+  --destructive: 0 84% 60%;
+  --destructive-foreground: 0 0% 100%;
+  --destructive-border: rgba(239,68,68,0.25);
+
+  --border: 220 20% 88%;
+  --input: 220 20% 91%;
+  --ring: 247 83% 61%;
+
+  --app-font-sans: 'Plus Jakarta Sans', 'Noto Sans Arabic', sans-serif;
+  --app-font-serif: Georgia, serif;
+  --app-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+
+  --radius: 0.75rem;
+
+  /* Chart */
+  --chart-1: 247 83% 61%;
+  --chart-2: 199 89% 44%;
+  --chart-3: 158 64% 52%;
+  --chart-4: 35 92% 55%;
+  --chart-5: 0 84% 60%;
+
+  /* Sidebar */
+  --sidebar: 247 40% 18%;
+  --sidebar-foreground: 220 20% 90%;
+  --sidebar-border: 247 30% 28%;
+  --sidebar-primary: 247 83% 70%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-primary-border: rgba(99,102,241,0.35);
+  --sidebar-accent: 247 40% 25%;
+  --sidebar-accent-foreground: 220 20% 90%;
+  --sidebar-accent-border: rgba(99,102,241,0.20);
+  --sidebar-ring: 247 83% 61%;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: 225 32% 7%;
+  --foreground: 220 24% 94%;
+  --card: 225 28% 11%;
+  --card-foreground: 220 24% 94%;
+  --card-border: 222 22% 20%;
+  --popover: 225 28% 11%;
+  --popover-foreground: 220 24% 94%;
+  --popover-border: 222 22% 20%;
+  --primary: 246 92% 76%;
+  --primary-foreground: 0 0% 100%;
+  --primary-border: rgba(155, 145, 255, 0.36);
+  --secondary: 192 88% 58%;
+  --secondary-foreground: 0 0% 100%;
+  --secondary-border: rgba(54, 211, 239, 0.34);
+  --muted: 225 24% 16%;
+  --muted-foreground: 218 16% 68%;
+  --muted-border: rgba(255,255,255,0.08);
+  --accent: 246 34% 21%;
+  --accent-foreground: 246 92% 84%;
+  --accent-border: rgba(155, 145, 255, 0.24);
+  --destructive: 0 72% 58%;
+  --destructive-foreground: 0 0% 100%;
+  --destructive-border: rgba(248,113,113,0.35);
+  --border: 222 22% 20%;
+  --input: 222 22% 21%;
+  --ring: 246 92% 76%;
+  --sidebar: 225 32% 9%;
+  --sidebar-foreground: 220 24% 94%;
+  --sidebar-border: 222 22% 20%;
+  --sidebar-primary: 246 92% 76%;
+  --sidebar-primary-foreground: 0 0% 100%;
+  --sidebar-primary-border: rgba(155, 145, 255, 0.36);
+  --sidebar-accent: 246 34% 21%;
+  --sidebar-accent-foreground: 246 92% 84%;
+  --sidebar-accent-border: rgba(155, 145, 255, 0.24);
+  --sidebar-ring: 246 92% 76%;
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+  body {
+    @apply font-sans antialiased bg-background text-foreground selection:bg-primary/20 selection:text-primary;
+  }
+}
+
+/* ── Global UI polish ── */
+.card-glow {
+  box-shadow: 0 0 0 1px rgba(99,102,241,0.08), 0 4px 24px -4px rgba(99,102,241,0.12);
+}

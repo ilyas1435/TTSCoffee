@@ -1,0 +1,60 @@
+# Dependencies and generated output
+node_modules/
+**/node_modules/
+.pnpm-store/
+dist/
+**/dist/
+build/
+**/build/
+.vite/
+.turbo/
+tmp/
+coverage/
+out-tsc/
+*.tsbuildinfo
+package-lock.json
+yarn.lock
+
+# Python environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Local environment and runtime state
+.env
+.env.*
+!.env.example
+.cache/
+.config/
+.local/
+.agents/
+.upm/
+.pythonlibs/
+.gitattributes
+artifacts/api-server/data/
+attached_assets/
+*.log
+
+# Replit-specific configuration
+.replit
+replit.nix
+.replitignore
+replit.md
+.replit-artifact/
+/main.py
+/scripts/post-merge.sh
+
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.sublime-workspace
+*.launch
+.project
+.classpath
+.settings/

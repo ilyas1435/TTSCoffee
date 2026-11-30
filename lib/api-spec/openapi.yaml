@@ -1,0 +1,588 @@
+openapi: 3.1.0
+info:
+  title: Api
+  version: "0.2.0"
+  description: KitabSawt text-to-speech API
+servers:
+  - url: /api
+    description: Base API path
+tags:
+  - name: health
+    description: Health operations
+  - name: jobs
+    description: TTS conversion job operations
+  - name: files
+    description: Completed audio file operations
+  - name: voices
+    description: TTS voice listing
+paths:
+  /healthz:
+    get:
+      operationId: healthCheck
+      tags: [health]
+      summary: Health check
+      responses:
+        "200":
+          description: Healthy
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthStatus"
+
+  /voices:
+    get:
+      operationId: listVoices
+      tags: [voices]
+      summary: List available TTS voices
+      responses:
+        "200":
+          description: Voice list
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Voice"
+
+  /jobs:
+    get:
+      operationId: listJobs
+      tags: [jobs]
+      summary: List all conversion jobs
+      responses:
+        "200":
+          description: List of jobs
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/Job"
+    post:
+      operationId: createJob
+      tags: [jobs]
+      summary: Create a new TTS job from pasted text
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JobInput"
+      responses:
+        "201":
+          description: Job created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+
+  /jobs/upload:
+    post:
+      operationId: uploadJob
+      tags: [jobs]
+      summary: Create jobs by uploading .txt files (multi-file supported)
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: "#/components/schemas/FileUploadForm"
+      responses:
+        "201":
+          description: Jobs created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UploadJobResult"
+
+  /jobs/queue-status:
+    get:
+      operationId: getQueueStatus
+      tags: [jobs]
+      summary: Get current queue status (running + queued counts)
+      responses:
+        "200":
+          description: Queue status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/QueueStatus"
+
+  /jobs/{id}:
+    get:
+      operationId: getJob
+      tags: [jobs]
+      summary: Get a job by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Job details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "404":
+          description: Not found
+    delete:
+      operationId: deleteJob
+      tags: [jobs]
+      summary: Cancel and delete a job
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Deleted
+
+  /jobs/{id}/cancel:
+    post:
+      operationId: cancelJob
+      tags: [jobs]
+      summary: Cancel a running job
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+
+  /jobs/{id}/resume:
+    post:
+      operationId: resumeJob
+      tags: [jobs]
+      summary: Resume a paused/failed job
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Resumed
+
+  /files:
+    get:
+      operationId: listFiles
+      tags: [files]
+      summary: List completed audio files
+      responses:
+        "200":
+          description: List of files
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FileList"
+
+  /files/{id}:
+    delete:
+      operationId: deleteFile
+      tags: [files]
+      summary: Delete a completed audio file
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "204":
+          description: Deleted
+
+  /files/{id}/rename:
+    patch:
+      operationId: renameFile
+      tags: [files]
+      summary: Rename a completed audio file
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/FileRename"
+      responses:
+        "200":
+          description: Renamed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioFile"
+
+  /files/zip:
+    post:
+      operationId: createZip
+      tags: [files]
+      summary: Merge selected files into a ZIP archive
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ZipRequest"
+      responses:
+        "201":
+          description: ZIP created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AudioFile"
+
+  /files/delete-batch:
+    post:
+      operationId: deleteFiles
+      tags: [files]
+      summary: Delete selected files
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/IdList"
+      responses:
+        "204":
+          description: Deleted
+
+  /files/{id}/archive:
+    post:
+      operationId: archiveFile
+      tags: [files]
+      summary: Upload a file to Archive.org
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ArchiveInput"
+      responses:
+        "200":
+          description: Archive upload started
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveStatus"
+
+  /files/{id}/archive-status:
+    get:
+      operationId: getArchiveStatus
+      tags: [files]
+      summary: Get Archive.org upload status
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Archive status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveStatus"
+
+  /storage:
+    get:
+      operationId: getStorageStats
+      tags: [files]
+      summary: Get storage usage statistics
+      responses:
+        "200":
+          description: Storage stats
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StorageStats"
+
+components:
+  schemas:
+    HealthStatus:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+
+    Voice:
+      type: object
+      required: [id, name, language, gender, locale]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        language:
+          type: string
+        gender:
+          type: string
+        locale:
+          type: string
+
+    Job:
+      type: object
+      required: [id, title, status, createdAt, options]
+      properties:
+        id:
+          type: string
+        title:
+          type: string
+        status:
+          type: string
+          enum: [queued, extracting, formatting, converting, packaging, done, cancelled, failed, paused]
+        progress:
+          type: ["number", "null"]
+        totalPages:
+          type: ["integer", "null"]
+        processedPages:
+          type: ["integer", "null"]
+        estimatedSecondsLeft:
+          type: ["number", "null"]
+        currentOperation:
+          type: ["string", "null"]
+        errorMessage:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+        updatedAt:
+          type: ["string", "null"]
+        options:
+          $ref: "#/components/schemas/ConversionOptions"
+        sourceType:
+          type: ["string", "null"]
+        outputFileIds:
+          type: array
+          items:
+            type: string
+
+    JobInput:
+      type: object
+      required: [options]
+      properties:
+        title:
+          type: ["string", "null"]
+        text:
+          type: string
+        options:
+          $ref: "#/components/schemas/ConversionOptions"
+
+    FileUploadForm:
+      type: object
+      required: [options]
+      properties:
+        title:
+          type: string
+          description: Optional title used for uploaded text jobs
+        options:
+          type: string
+          description: JSON-encoded ConversionOptions
+        files:
+          type: array
+          items:
+            type: string
+            format: binary
+          description: One or more .txt files to upload
+
+    UploadJobResult:
+      type: object
+      required: [jobs, count]
+      properties:
+        jobs:
+          type: array
+          items:
+            $ref: "#/components/schemas/Job"
+        failed:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              reason:
+                type: string
+        count:
+          type: integer
+
+    QueueStatus:
+      type: object
+      required: [running, queued, maxConcurrent]
+      properties:
+        running:
+          type: integer
+        queued:
+          type: integer
+        maxConcurrent:
+          type: integer
+
+    ConversionOptions:
+      type: object
+      required: [voice, language, speedRate, pitch, bitrate, channels, encodingMode, sampleRate, enableFormatting, removeTashkeel]
+      properties:
+        voice:
+          type: string
+        language:
+          type: string
+          enum: [ar, en]
+        speedRate:
+          type: number
+        pitch:
+          type: string
+        bitrate:
+          type: string
+          enum: ["16k", "24k", "32k", "48k", "64k", "96k", "128k", "192k", "256k", "320k"]
+        channels:
+          type: string
+          enum: [mono, stereo]
+        encodingMode:
+          type: string
+          enum: [cbr, abr, vbr]
+        sampleRate:
+          type: integer
+        enableFormatting:
+          type: boolean
+        removeTashkeel:
+          type: boolean
+        normalizeArabic:
+          type: boolean
+        sampleOnly:
+          type: boolean
+        speakTitle:
+          type: boolean
+          description: Speak the job title once before the source text
+
+    AudioFile:
+      type: object
+      required: [id, name, size, createdAt, type]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        size:
+          type: integer
+          format: int64
+        createdAt:
+          type: string
+        type:
+          type: string
+          enum: [mp3, zip, txt]
+        jobId:
+          type: ["string", "null"]
+        archiveStatus:
+          type: ["string", "null"]
+          enum: ["idle", "uploading", "done", "failed", null]
+        archiveUrl:
+          type: ["string", "null"]
+        archiveProgress:
+          type: ["number", "null"]
+        archiveError:
+          type: ["string", "null"]
+
+    FileList:
+      type: object
+      required: [files, totalBytes]
+      properties:
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/AudioFile"
+        totalBytes:
+          type: integer
+          format: int64
+
+    FileRename:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+
+    ZipRequest:
+      type: object
+      required: [ids, name]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+        name:
+          type: string
+
+    IdList:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          items:
+            type: string
+
+    ArchiveInput:
+      type: object
+      required: [identifier, title]
+      properties:
+        identifier:
+          type: string
+        title:
+          type: string
+        description:
+          type: ["string", "null"]
+
+    ArchiveStatus:
+      type: object
+      required: [fileId, status]
+      properties:
+        fileId:
+          type: string
+        status:
+          type: string
+          enum: [idle, uploading, done, failed]
+        progress:
+          type: ["number", "null"]
+        url:
+          type: ["string", "null"]
+        error:
+          type: ["string", "null"]
+
+    StorageStats:
+      type: object
+      required: [totalBytes, fileCount]
+      properties:
+        totalBytes:
+          type: integer
+        fileCount:
+          type: integer
+
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+        details:
+          type: ["string", "null"]

@@ -1,6 +1,5 @@
 import { Router, Request, Response } from "express";
-import { db, activityLogsTable } from "@workspace/db";
-import { desc, eq, sql, and } from "drizzle-orm";
+import { store } from "@workspace/json-store";
 
 const router = Router();
 
@@ -10,15 +9,7 @@ router.get("/", async (req: Request, res: Response) => {
     const source = req.query.source as string | undefined;
     const level = req.query.level as string | undefined;
 
-    const conditions = [];
-    if (source) conditions.push(eq(activityLogsTable.source, source));
-    if (level) conditions.push(eq(activityLogsTable.level, level));
-
-    const rows = await db.select()
-      .from(activityLogsTable)
-      .where(conditions.length > 0 ? and(...conditions) : undefined)
-      .orderBy(desc(activityLogsTable.createdAt))
-      .limit(limit);
+    const rows = await store.listActivityLogs({ source, level, limit });
 
     res.json(rows.map(r => ({
       id: r.id,
@@ -36,7 +27,7 @@ router.get("/", async (req: Request, res: Response) => {
 
 router.delete("/", async (_req: Request, res: Response) => {
   try {
-    await db.delete(activityLogsTable);
+    await store.clearActivityLogs();
     res.json({ ok: true });
   } catch (err) {
     res.status(500).json({ error: "Failed to clear logs" });

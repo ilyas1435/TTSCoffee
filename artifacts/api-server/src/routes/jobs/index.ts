@@ -1,8 +1,7 @@
 import { Router, Request, Response } from "express";
 import multer from "multer";
 import { v4 as uuidv4 } from "uuid";
-import { db, jobsTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { store, type Job } from "@workspace/json-store";
 import { startJob, cancelJob, UPLOADS_DIR, getQueueStatus } from "../../lib/jobRunner";
 import * as path from "path";
 import * as fs from "fs";
@@ -20,7 +19,7 @@ const upload = multer({ storage, limits: { fileSize: 500 * 1024 * 1024 } });
 
 router.get("/", async (req: Request, res: Response) => {
   try {
-    const jobs = await db.select().from(jobsTable).orderBy(jobsTable.createdAt);
+    const jobs = await store.listJobs();
     res.json(jobs.map(serializeJob));
   } catch (err) {
     req.log.error(err);
@@ -50,9 +49,7 @@ router.post("/", async (req: Request, res: Response) => {
     }
     const id = uuidv4();
     const jobTitle = (title && title.trim()) ? title.trim() : autoTitle(text);
-    const [job] = await db
-      .insert(jobsTable)
-      .values({
+    const job = await store.createJob({
         id,
         title: jobTitle,
         status: "queued",
@@ -63,7 +60,6 @@ router.post("/", async (req: Request, res: Response) => {
         resumeOffset: 0,
         pipelineStage: "extracting",
       })
-      .returning();
 
     setImmediate(() => startJob(id));
     res.status(201).json(serializeJob(job));
@@ -130,9 +126,7 @@ router.post("/upload", upload.array("files", 100), async (req: Request, res: Res
       const lastDot = decodedName.lastIndexOf(".");
       const fileTitle = lastDot > 0 ? decodedName.slice(0, lastDot) : decodedName;
       const title = requestedTitle || fileTitle;
-      const [job] = await db
-        .insert(jobsTable)
-        .values({
+      const job = await store.createJob({
           id,
           title,
           status: "queued",
@@ -144,7 +138,6 @@ router.post("/upload", upload.array("files", 100), async (req: Request, res: Res
           resumeOffset: 0,
           pipelineStage: "extracting",
         })
-        .returning();
 
       createdJobs.push(serializeJob(job));
       setImmediate(() => startJob(id));
@@ -163,7 +156,7 @@ router.post("/upload", upload.array("files", 100), async (req: Request, res: Res
 
 router.get("/:id", async (req: Request, res: Response) => {
   try {
-    const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, String(req.params.id)));
+    const job = await store.getJob(String(req.params.id));
     if (!job) { res.status(404).json({ error: "Not found" }); return; }
     res.json(serializeJob(job));
   } catch (err) {
@@ -175,7 +168,7 @@ router.get("/:id", async (req: Request, res: Response) => {
 router.delete("/:id", async (req: Request, res: Response) => {
   try {
     cancelJob(String(req.params.id));
-    await db.delete(jobsTable).where(eq(jobsTable.id, String(req.params.id)));
+    await store.deleteJob(String(req.params.id));
     res.status(204).end();
   } catch (err) {
     req.log.error(err);
@@ -186,8 +179,8 @@ router.delete("/:id", async (req: Request, res: Response) => {
 router.post("/:id/cancel", async (req: Request, res: Response) => {
   try {
     cancelJob(String(req.params.id));
-    await db.update(jobsTable).set({ status: "cancelled", updatedAt: new Date() }).where(eq(jobsTable.id, String(req.params.id)));
-    const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, String(req.params.id)));
+    await store.updateJob(String(req.params.id), { status: "cancelled" });
+    const job = await store.getJob(String(req.params.id));
     if (!job) { res.status(404).json({ error: "Not found" }); return; }
     res.json(serializeJob(job));
   } catch (err) {
@@ -198,10 +191,10 @@ router.post("/:id/cancel", async (req: Request, res: Response) => {
 
 router.post("/:id/resume", async (req: Request, res: Response) => {
   try {
-    const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, String(req.params.id)));
+    const job = await store.getJob(String(req.params.id));
     if (!job) { res.status(404).json({ error: "Not found" }); return; }
-    await db.update(jobsTable).set({ status: "queued", updatedAt: new Date() }).where(eq(jobsTable.id, String(req.params.id)));
-    const [updated] = await db.select().from(jobsTable).where(eq(jobsTable.id, String(req.params.id)));
+    const updated = await store.updateJob(String(req.params.id), { status: "queued" });
+    if (!updated) { res.status(404).json({ error: "Not found" }); return; }
     setImmediate(() => startJob(String(req.params.id)));
     res.json(serializeJob(updated));
   } catch (err) {
@@ -210,7 +203,7 @@ router.post("/:id/resume", async (req: Request, res: Response) => {
   }
 });
 
-function serializeJob(job: typeof jobsTable.$inferSelect) {
+function serializeJob(job: Job) {
   return {
     id: job.id,
     title: job.title,

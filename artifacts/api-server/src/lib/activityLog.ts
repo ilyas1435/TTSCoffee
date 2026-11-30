@@ -1,4 +1,4 @@
-import { db, activityLogsTable } from "@workspace/db";
+import { store } from "@workspace/json-store";
 
 export async function logActivity(
   level: "info" | "warn" | "error",
@@ -8,7 +8,7 @@ export async function logActivity(
   jobId?: string
 ) {
   try {
-    await db.insert(activityLogsTable).values({
+    await store.appendActivityLog({
       level,
       source,
       message,

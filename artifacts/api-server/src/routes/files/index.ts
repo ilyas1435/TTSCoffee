@@ -1,7 +1,6 @@
 import { Router, Request, Response } from "express";
 import { v4 as uuidv4 } from "uuid";
-import { db, audioFilesTable, jobsTable, settingsTable } from "@workspace/db";
-import { eq, inArray, sql } from "drizzle-orm";
+import { store, type AudioFile } from "@workspace/json-store";
 import * as fs from "fs";
 import * as path from "path";
 import { createHash } from "crypto";
@@ -18,7 +17,7 @@ const router = Router();
 
 router.get("/", async (req: Request, res: Response) => {
   try {
-    const files = await db.select().from(audioFilesTable).orderBy(audioFilesTable.createdAt);
+    const files = await store.listAudioFiles();
     const totalBytes = files.reduce((acc, f) => acc + (f.size ?? 0), 0);
     res.json({ files: files.map(serializeFile), totalBytes });
   } catch (err) {
@@ -31,11 +30,9 @@ router.get("/", async (req: Request, res: Response) => {
 
 router.get("/storage", async (req: Request, res: Response) => {
   try {
-    const [result] = await db.select({
-      totalBytes: sql<number>`coalesce(sum(${audioFilesTable.size}), 0)`,
-      fileCount: sql<number>`count(*)`,
-    }).from(audioFilesTable);
-    res.json({ totalBytes: Number(result?.totalBytes ?? 0), fileCount: Number(result?.fileCount ?? 0) });
+    const files = await store.listAudioFiles();
+    const totalBytes = files.reduce((sum, file) => sum + (file.size ?? 0), 0);
+    res.json({ totalBytes, fileCount: files.length });
   } catch (err) {
     req.log.error(err);
     res.status(500).json({ error: "Failed to get storage stats" });
@@ -46,7 +43,7 @@ router.get("/storage", async (req: Request, res: Response) => {
 
 router.get("/:id/download", async (req: Request, res: Response) => {
   try {
-    const [file] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, String(req.params.id)));
+    const file = await store.getAudioFile(String(req.params.id));
     if (!file || !fs.existsSync(file.filePath)) { res.status(404).json({ error: "Not found" }); return; }
     const stat = fs.statSync(file.filePath);
     if (!stat.isFile()) { res.status(404).json({ error: "Not found" }); return; }
@@ -138,7 +135,7 @@ function parseSingleByteRange(
 
 router.get("/:id/stream", async (req: Request, res: Response) => {
   try {
-    const [file] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, String(req.params.id)));
+    const file = await store.getAudioFile(String(req.params.id));
     if (!file || !fs.existsSync(file.filePath)) { res.status(404).json({ error: "Not found" }); return; }
     const stat = fs.statSync(file.filePath);
     const total = stat.size;
@@ -178,12 +175,15 @@ router.post("/archive-batch", async (req: Request, res: Response) => {
     const { ak, sk } = await resolveArchiveKeys(accessKey, secretKey);
     if (!ak || !sk) { res.status(400).json({ error: "Archive.org API keys not configured." }); return; }
 
-    const files = await db.select().from(audioFilesTable).where(inArray(audioFilesTable.id, ids));
+    const files = await store.getAudioFilesByIds(ids);
     if (!files.length) { res.status(404).json({ error: "No files found" }); return; }
 
-    await db.update(audioFilesTable)
-      .set({ archiveStatus: "uploading", archiveProgress: 0, archiveIdentifier: identifier, archiveError: null })
-      .where(inArray(audioFilesTable.id, ids));
+    await store.updateAudioFiles(ids, {
+      archiveStatus: "uploading",
+      archiveProgress: 0,
+      archiveIdentifier: identifier,
+      archiveError: null,
+    });
 
     setImmediate(() =>
       uploadBatchToArchive(files, identifier, title, description ?? "", ak, sk)
@@ -231,10 +231,10 @@ router.post("/delete-batch", async (req: Request, res: Response) => {
   try {
     const { ids } = req.body;
     if (!ids?.length) { res.status(400).json({ error: "ids required" }); return; }
-    const files = await db.select().from(audioFilesTable).where(inArray(audioFilesTable.id, ids));
+    const files = await store.getAudioFilesByIds(ids);
     const relatedJobIds = [...new Set(files.map(file => file.jobId).filter((jobId): jobId is string => Boolean(jobId)))];
     for (const f of files) { try { if (f.filePath) fs.unlinkSync(f.filePath); } catch { /* ignore */ } }
-    await db.delete(audioFilesTable).where(inArray(audioFilesTable.id, ids));
+    await store.deleteAudioFiles(ids);
     await cleanupCompletedJobsWithoutOutputs(relatedJobIds);
     res.status(204).end();
   } catch (err) {
@@ -251,7 +251,7 @@ router.post("/zip", async (req: Request, res: Response) => {
     const { ids, name } = req.body;
     if (!ids?.length || !name) { res.status(400).json({ error: "ids and name required" }); return; }
 
-    const files = await db.select().from(audioFilesTable).where(inArray(audioFilesTable.id, ids));
+    const files = await store.getAudioFilesByIds(ids);
     if (!files.length) { res.status(404).json({ error: "No files found" }); return; }
 
     // Only compress files that exist on disk
@@ -282,10 +282,10 @@ with zipfile.ZipFile(data['out'], 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as
     }
 
     const stats = fs.statSync(outPath);
-    const [inserted] = await db.insert(audioFilesTable).values({
+    const inserted = await store.createAudioFile({
       id: fileId, name: outName, size: stats.size,
       type: "zip", filePath: outPath, archiveStatus: "idle",
-    }).returning();
+    });
 
     // ── Cleanup: delete the source audio files that were compressed ──────────
     const sourceIds = existing.map(f => f.id);
@@ -293,7 +293,7 @@ with zipfile.ZipFile(data['out'], 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as
     for (const f of existing) {
       try { fs.unlinkSync(f.filePath); } catch { /* ignore */ }
     }
-    await db.delete(audioFilesTable).where(inArray(audioFilesTable.id, sourceIds));
+    await store.deleteAudioFiles(sourceIds);
     await cleanupCompletedJobsWithoutOutputs(relatedJobIds);
 
     res.status(201).json(serializeFile(inserted));
@@ -307,9 +307,9 @@ with zipfile.ZipFile(data['out'], 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as
 
 router.delete("/:id", async (req: Request, res: Response) => {
   try {
-    const [file] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, String(req.params.id)));
+    const file = await store.getAudioFile(String(req.params.id));
     if (file?.filePath) { try { fs.unlinkSync(file.filePath); } catch { /* ignore */ } }
-    await db.delete(audioFilesTable).where(eq(audioFilesTable.id, String(req.params.id)));
+    await store.deleteAudioFiles([String(req.params.id)]);
     if (file?.jobId) await cleanupCompletedJobsWithoutOutputs([file.jobId]);
     res.status(204).end();
   } catch (err) {
@@ -324,7 +324,7 @@ router.patch("/:id/rename", async (req: Request, res: Response) => {
   try {
     const { name } = req.body;
     if (!name) { res.status(400).json({ error: "name required" }); return; }
-    const [file] = await db.update(audioFilesTable).set({ name }).where(eq(audioFilesTable.id, String(req.params.id))).returning();
+    const file = await store.updateAudioFile(String(req.params.id), { name });
     if (!file) { res.status(404).json({ error: "Not found" }); return; }
     res.json(serializeFile(file));
   } catch (err) {
@@ -337,7 +337,7 @@ router.patch("/:id/rename", async (req: Request, res: Response) => {
 
 router.post("/:id/archive", async (req: Request, res: Response) => {
   try {
-    const [file] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, String(req.params.id)));
+    const file = await store.getAudioFile(String(req.params.id));
     if (!file) { res.status(404).json({ error: "Not found" }); return; }
     const { identifier, title, description, accessKey, secretKey } = req.body;
     if (!identifier || !title) { res.status(400).json({ error: "identifier and title required" }); return; }
@@ -346,9 +346,12 @@ router.post("/:id/archive", async (req: Request, res: Response) => {
     const { ak, sk } = await resolveArchiveKeys(accessKey, secretKey);
     if (!ak || !sk) { res.status(400).json({ error: "Archive.org API keys not configured." }); return; }
 
-    await db.update(audioFilesTable)
-      .set({ archiveStatus: "uploading", archiveProgress: 0, archiveIdentifier: identifier, archiveError: null })
-      .where(eq(audioFilesTable.id, String(req.params.id)));
+    await store.updateAudioFile(String(req.params.id), {
+      archiveStatus: "uploading",
+      archiveProgress: 0,
+      archiveIdentifier: identifier,
+      archiveError: null,
+    });
 
     setImmediate(() =>
       uploadFileToArchive(String(req.params.id), file.filePath, file.name, identifier, title, description ?? "", ak, sk, true)
@@ -366,7 +369,7 @@ router.post("/:id/archive", async (req: Request, res: Response) => {
 
 router.get("/:id/archive-status", async (req: Request, res: Response) => {
   try {
-    const [file] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, String(req.params.id)));
+    const file = await store.getAudioFile(String(req.params.id));
     if (!file) { res.status(404).json({ error: "Not found" }); return; }
     res.json({ fileId: req.params.id, status: file.archiveStatus ?? "idle", progress: file.archiveProgress ?? null, url: file.archiveUrl ?? null });
   } catch (err) {
@@ -378,10 +381,7 @@ router.get("/:id/archive-status", async (req: Request, res: Response) => {
 // ── Archive helpers ───────────────────────────────────────────────────────────
 
 async function resolveArchiveKeys(providedAccessKey?: string, providedSecretKey?: string) {
-  const [row] = await db.select({
-    archiveAccessKey: settingsTable.archiveAccessKey,
-    archiveSecretKey: settingsTable.archiveSecretKey,
-  }).from(settingsTable).where(eq(settingsTable.id, "default"));
+  const row = await store.getSettings();
   if (row?.archiveAccessKey && row?.archiveSecretKey) {
     return { ak: decryptSetting(row.archiveAccessKey), sk: decryptSetting(row.archiveSecretKey) };
   }
@@ -433,9 +433,11 @@ async function uploadFileToArchive(
       headers["x-archive-meta01-collection"] = isZip ? "opensource" : "opensource_audio";
     }
 
-    await db.update(audioFilesTable)
-      .set({ archiveStatus: "uploading", archiveProgress: 5, archiveError: null })
-      .where(eq(audioFilesTable.id, fileId));
+    await store.updateAudioFile(fileId, {
+      archiveStatus: "uploading",
+      archiveProgress: 5,
+      archiveError: null,
+    });
 
     let uploaded = false;
     let lastUploadError = "";
@@ -476,29 +478,32 @@ async function uploadFileToArchive(
 
     if (!uploaded) throw new Error(lastUploadError || "Archive.org upload failed");
 
-    await db.update(audioFilesTable)
-      .set({ archiveProgress: 90 })
-      .where(eq(audioFilesTable.id, fileId));
+    await store.updateAudioFile(fileId, { archiveProgress: 90 });
 
     await verifyArchiveObject(uploadUrl, accessKey, secretKey, stats.size, digest.hex);
 
     const archiveUrl = `https://archive.org/details/${identifier}`;
-    await db.update(audioFilesTable)
-      .set({ archiveStatus: "done", archiveProgress: 100, archiveUrl, archiveError: null })
-      .where(eq(audioFilesTable.id, fileId));
+    await store.updateAudioFile(fileId, {
+      archiveStatus: "done",
+      archiveProgress: 100,
+      archiveUrl,
+      archiveError: null,
+    });
     return true;
   } catch (err) {
     logger.error({ fileId, err }, "Archive upload failed");
     const message = err instanceof Error ? err.message : String(err);
-    await db.update(audioFilesTable)
-      .set({ archiveStatus: "failed", archiveProgress: null, archiveError: message.slice(0, 1000) })
-      .where(eq(audioFilesTable.id, fileId));
+    await store.updateAudioFile(fileId, {
+      archiveStatus: "failed",
+      archiveProgress: null,
+      archiveError: message.slice(0, 1000),
+    });
     return false;
   }
 }
 
 async function uploadBatchToArchive(
-  files: Array<typeof audioFilesTable.$inferSelect>,
+  files: AudioFile[],
   identifier: string, title: string, description: string,
   accessKey: string, secretKey: string,
 ) {
@@ -513,7 +518,7 @@ async function uploadBatchToArchive(
     );
     if (uploaded) {
       isFirst = false;
-      try { await db.update(audioFilesTable).set({ archiveUrl }).where(eq(audioFilesTable.id, file.id)); } catch { /* ignore */ }
+      try { await store.updateAudioFile(file.id, { archiveUrl }); } catch { /* ignore */ }
     }
   }
 }
@@ -527,8 +532,8 @@ const UPLOADS_DIR = path.join(process.cwd(), "data", "uploads");
 async function findCleanupCandidates(olderThanDays: number): Promise<Array<{ filePath: string; size: number }>> {
   const cutoff = Date.now() - olderThanDays * 24 * 60 * 60 * 1000;
   const [libraryFiles, jobs] = await Promise.all([
-    db.select().from(audioFilesTable),
-    db.select().from(jobsTable),
+    store.listAudioFiles(),
+    store.listJobs(),
   ]);
   const protectedPaths = new Set(
     jobs
@@ -608,7 +613,7 @@ async function verifyArchiveObject(
 
 // ── Serialization ─────────────────────────────────────────────────────────────
 
-function serializeFile(file: typeof audioFilesTable.$inferSelect) {
+function serializeFile(file: AudioFile) {
   return {
     id: file.id,
     name: file.name,

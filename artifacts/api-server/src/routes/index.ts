@@ -5,8 +5,7 @@ import jobsRouter from "./jobs";
 import filesRouter from "./files";
 import settingsRouter from "./settings";
 import logsRouter from "./logs";
-import { audioFilesTable, db } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { store } from "@workspace/json-store";
 import * as fs from "fs";
 
 const router: IRouter = Router();
@@ -21,7 +20,7 @@ router.use("/logs", logsRouter);
 // Stream endpoint — supports Range requests for HTML5 audio seeking
 router.get("/files/:id/stream", async (req, res) => {
   try {
-    const [file] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, String(req.params.id)));
+    const file = await store.getAudioFile(String(req.params.id));
     if (!file || !fs.existsSync(file.filePath)) {
       res.status(404).json({ error: "File not found" });
       return;
@@ -62,7 +61,7 @@ router.get("/files/:id/stream", async (req, res) => {
 // Download endpoint (forces download)
 router.get("/files/:id/download", async (req, res) => {
   try {
-    const [file] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, String(req.params.id)));
+    const file = await store.getAudioFile(String(req.params.id));
     if (!file || !fs.existsSync(file.filePath)) {
       res.status(404).json({ error: "File not found" });
       return;
@@ -80,7 +79,7 @@ router.get("/files/:id/download", async (req, res) => {
 // Storage stats
 router.get("/storage", async (_req, res) => {
   try {
-    const files = await db.select().from(audioFilesTable);
+    const files = await store.listAudioFiles();
     const totalBytes = files.reduce((acc, f) => acc + (f.size ?? 0), 0);
     res.json({ totalBytes, fileCount: files.length });
   } catch (err) {

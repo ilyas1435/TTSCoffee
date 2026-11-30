@@ -1,15 +1,11 @@
 import { Router, Request, Response } from "express";
-import { db, settingsTable } from "@workspace/db";
-import { eq } from "drizzle-orm";
+import { store } from "@workspace/json-store";
 import { decryptSetting, encryptSetting, readSettings, writeSettings } from "../../lib/settings";
 
 const router = Router();
 
 async function readArchiveCredentials() {
-  const [row] = await db.select({
-    archiveAccessKey: settingsTable.archiveAccessKey,
-    archiveSecretKey: settingsTable.archiveSecretKey,
-  }).from(settingsTable).where(eq(settingsTable.id, "default"));
+  const row = await store.getSettings();
   if (row?.archiveAccessKey || row?.archiveSecretKey) {
     if (!row.archiveAccessKey || !row.archiveSecretKey) {
       return { accessKey: "", secretKey: "", locked: true };
@@ -29,17 +25,10 @@ async function readArchiveCredentials() {
   if (legacy.archiveAccessKey && legacy.archiveSecretKey) {
     const encryptedAccessKey = encryptSetting(legacy.archiveAccessKey);
     const encryptedSecretKey = encryptSetting(legacy.archiveSecretKey);
-    if (row) {
-      await db.update(settingsTable)
-        .set({ archiveAccessKey: encryptedAccessKey, archiveSecretKey: encryptedSecretKey })
-        .where(eq(settingsTable.id, "default"));
-    } else {
-      await db.insert(settingsTable).values({
-        id: "default",
-        archiveAccessKey: encryptedAccessKey,
-        archiveSecretKey: encryptedSecretKey,
-      });
-    }
+    await store.upsertSettings({
+      archiveAccessKey: encryptedAccessKey,
+      archiveSecretKey: encryptedSecretKey,
+    });
     // Keep only the non-secret settings in the legacy file after migration.
     writeSettings({ archiveAccessKey: undefined, archiveSecretKey: undefined });
   }
@@ -56,7 +45,7 @@ function maskedAccessKey(value: string): string {
 
 router.get("/", async (_req: Request, res: Response) => {
   try {
-    const [row] = await db.select().from(settingsTable).where(eq(settingsTable.id, "default"));
+    const row = await store.getSettings();
     const archive = await readArchiveCredentials();
     const legacy = readSettings();
     if (!row) {
@@ -86,43 +75,29 @@ router.get("/", async (_req: Request, res: Response) => {
 router.post("/", async (req: Request, res: Response) => {
   try {
     const body = req.body ?? {};
-    const existing = await db.select().from(settingsTable).where(eq(settingsTable.id, "default"));
 
     if (Object.prototype.hasOwnProperty.call(body, "conversionOptions")) {
       const conversionOptions = body.conversionOptions ?? {};
-      if (existing.length === 0) {
-        await db.insert(settingsTable).values({ id: "default", conversionOptions });
-      } else {
-        await db.update(settingsTable)
-          .set({ conversionOptions })
-          .where(eq(settingsTable.id, "default"));
-      }
+      await store.upsertSettings({ conversionOptions });
     }
 
     if (
       Object.prototype.hasOwnProperty.call(body, "archiveAccessKey") ||
       Object.prototype.hasOwnProperty.call(body, "archiveSecretKey")
     ) {
-      const current = readSettings();
-      const accessKey = String(body.archiveAccessKey ?? current.archiveAccessKey ?? "").trim();
-      const secretKey = String(body.archiveSecretKey ?? current.archiveSecretKey ?? "").trim();
+      const current = await readArchiveCredentials();
+      const accessKey = String(body.archiveAccessKey ?? current.accessKey ?? "").trim();
+      const secretKey = String(body.archiveSecretKey ?? current.secretKey ?? "").trim();
       if (!accessKey || !secretKey) {
         res.status(400).json({ error: "Both Archive.org API keys are required." });
         return;
       }
       const encryptedAccessKey = encryptSetting(accessKey);
       const encryptedSecretKey = encryptSetting(secretKey);
-      if (existing.length === 0) {
-        await db.insert(settingsTable).values({
-          id: "default",
-          archiveAccessKey: encryptedAccessKey,
-          archiveSecretKey: encryptedSecretKey,
-        });
-      } else {
-        await db.update(settingsTable)
-          .set({ archiveAccessKey: encryptedAccessKey, archiveSecretKey: encryptedSecretKey })
-          .where(eq(settingsTable.id, "default"));
-      }
+      await store.upsertSettings({
+        archiveAccessKey: encryptedAccessKey,
+        archiveSecretKey: encryptedSecretKey,
+      });
       // Remove the old plaintext file copy after a successful DB write.
       writeSettings({ archiveAccessKey: undefined, archiveSecretKey: undefined });
     }
@@ -136,7 +111,7 @@ router.post("/", async (req: Request, res: Response) => {
       writeSettings({ profileArchiveUrl });
     }
 
-    const [updated] = await db.select().from(settingsTable).where(eq(settingsTable.id, "default"));
+    const updated = await store.getSettings();
     const archive = await readArchiveCredentials();
     const legacy = readSettings();
     res.json({

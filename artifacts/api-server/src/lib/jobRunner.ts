@@ -1,5 +1,4 @@
-import { db, jobsTable, audioFilesTable } from "@workspace/db";
-import { eq, inArray } from "drizzle-orm";
+import { store, type AudioFile, type Job } from "@workspace/json-store";
 import { logActivity } from "./activityLog";
 import { v4 as uuidv4, v5 as uuidv5 } from "uuid";
 import * as fs from "fs";
@@ -110,13 +109,13 @@ async function dequeueNext() {
   }
 }
 
-async function updateJob(id: string, fields: Partial<typeof jobsTable.$inferSelect>) {
-  await db.update(jobsTable).set({ ...fields, updatedAt: new Date() }).where(eq(jobsTable.id, id));
+async function updateJob(id: string, fields: Partial<Job>) {
+  await store.updateJob(id, { ...fields, updatedAt: new Date() });
 }
 
 export async function startJob(jobId: string) {
   if (scheduledJobs.has(jobId) || activeJobs.has(jobId)) return;
-  const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId));
+  const job = await store.getJob(jobId);
   if (!job) return;
 
   scheduledJobs.add(jobId);
@@ -147,7 +146,7 @@ export async function startJob(jobId: string) {
 }
 
 async function runJob(jobId: string) {
-  const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId));
+  const job = await store.getJob(jobId);
   if (!job) return;
   const controller = new AbortController();
   activeJobs.set(jobId, controller);
@@ -194,16 +193,16 @@ export function getQueueStatus() {
  */
 export async function resumeJobsOnStartup(): Promise<void> {
   try {
-    const resumable = await db.select().from(jobsTable)
-      .where(inArray(jobsTable.status, ["queued", "extracting", "formatting", "converting", "packaging"]));
+    const resumable = await store.listJobsByStatus(["queued", "extracting", "formatting", "converting", "packaging"]);
 
     if (resumable.length === 0) return;
     logger.info({ count: resumable.length }, "Resuming stuck jobs from previous session");
 
     for (const job of resumable) {
-      await db.update(jobsTable)
-        .set({ status: "queued", currentOperation: "Resuming after server restart...", updatedAt: new Date() })
-        .where(eq(jobsTable.id, job.id));
+      await updateJob(job.id, {
+        status: "queued",
+        currentOperation: "Resuming after server restart...",
+      });
       setImmediate(() => startJob(job.id));
     }
   } catch (err) {
@@ -211,7 +210,7 @@ export async function resumeJobsOnStartup(): Promise<void> {
   }
 }
 
-async function runJobPipeline(job: typeof jobsTable.$inferSelect, signal: AbortSignal) {
+async function runJobPipeline(job: Job, signal: AbortSignal) {
   const options = job.options as Record<string, unknown>;
   const jobId = job.id;
   let pipelineStage = normalizePipelineStage(job.pipelineStage);
@@ -520,14 +519,14 @@ async function runJobPipeline(job: typeof jobsTable.$inferSelect, signal: AbortS
   await advanceToStage("encoding_parts", "packaging", "Encoding final audio parts...", 94);
   const safeTitle = makeSafeTitle(job.title);
   const outputFileIds: string[] = [];
-  const previousOutputs = await db.select().from(audioFilesTable).where(eq(audioFilesTable.jobId, jobId));
+  const previousOutputs = await store.getAudioFilesByJobId(jobId);
   const previousMp3s = previousOutputs.filter(file => file.type === "mp3");
 
   for (let pi = 0; pi < parts.length; pi++) {
     if (signal.aborted) return;
     const partLabel = parts.length === 1 ? "" : `_part${String(pi + 1).padStart(3, "0")}`;
     const outName = `${safeTitle}${partLabel}.mp3`;
-    let existingOutput: typeof audioFilesTable.$inferSelect | undefined;
+    let existingOutput: AudioFile | undefined;
     for (const candidate of previousMp3s) {
       if (candidate.name === outName && fs.existsSync(candidate.filePath) && await isUsableMp3(candidate.filePath)) {
         existingOutput = candidate;
@@ -553,17 +552,17 @@ async function runJobPipeline(job: typeof jobsTable.$inferSelect, signal: AbortS
       throw new Error(`Final audio part ${pi + 1} is missing or invalid`);
     }
     const stats = fs.statSync(outPath);
-    const [registeredOutput] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, fileId));
+    const registeredOutput = await store.getAudioFile(fileId);
     if (registeredOutput) {
-      await db.update(audioFilesTable).set({
+      await store.updateAudioFile(fileId, {
         name: outName,
         size: stats.size,
         type: "mp3",
         jobId,
         filePath: outPath,
-      }).where(eq(audioFilesTable.id, fileId));
+      });
     } else {
-      await db.insert(audioFilesTable).values({
+      await store.createAudioFile({
         id: fileId, name: outName, size: stats.size,
         type: "mp3", jobId, filePath: outPath, archiveStatus: "idle",
       });
@@ -628,7 +627,7 @@ async function isUsableZip(filePath: string): Promise<boolean> {
 async function createJobZipAndCleanup(jobId: string, title: string, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
 
-  const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId));
+  const job = await store.getJob(jobId);
   if (!job) throw new Error("Cannot create job ZIP: job record is missing");
 
   const zipId = jobZipId(jobId);
@@ -636,14 +635,14 @@ async function createJobZipAndCleanup(jobId: string, title: string, signal: Abor
   const partialZipPath = `${zipPath}.partial.zip`;
   const sourceIds = [...new Set((job.outputFileIds ?? []).filter(id => id !== zipId))];
   const sourceRows = sourceIds.length
-    ? await db.select().from(audioFilesTable).where(inArray(audioFilesTable.id, sourceIds))
+    ? await store.getAudioFilesByIds(sourceIds)
     : [];
   const sourceById = new Map(sourceRows.map(file => [file.id, file]));
   const sources = sourceIds.map(id => sourceById.get(id)).filter(
-    (file): file is typeof audioFilesTable.$inferSelect => Boolean(file && file.type === "mp3"),
+    (file): file is AudioFile => Boolean(file && file.type === "mp3"),
   );
   let zipValid = await isUsableZip(zipPath);
-  let [zipRow] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, zipId));
+  let zipRow = await store.getAudioFile(zipId);
 
   if (!zipValid) {
     if (sources.length !== sourceIds.length || sources.length === 0) {
@@ -692,7 +691,7 @@ async function createJobZipAndCleanup(jobId: string, title: string, signal: Abor
   const zipName = `${makeSafeTitle(title)}.zip`;
 
   if (!zipRow) {
-    [zipRow] = await db.insert(audioFilesTable).values({
+    zipRow = await store.createAudioFile({
       id: zipId,
       name: zipName,
       size: zipStats.size,
@@ -700,15 +699,15 @@ async function createJobZipAndCleanup(jobId: string, title: string, signal: Abor
       jobId,
       filePath: zipPath,
       archiveStatus: "idle",
-    }).returning();
+    });
   } else if (zipRow.filePath !== zipPath || zipRow.size !== zipStats.size || zipRow.name !== zipName) {
-    await db.update(audioFilesTable).set({
+    zipRow = await store.updateAudioFile(zipId, {
       name: zipName,
       size: zipStats.size,
       type: "zip",
       jobId,
       filePath: zipPath,
-    }).where(eq(audioFilesTable.id, zipId));
+    });
   }
 
   await updateJob(jobId, {
@@ -723,21 +722,21 @@ async function createJobZipAndCleanup(jobId: string, title: string, signal: Abor
 async function cleanupJobOutputs(jobId: string, title: string, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
   const zipId = jobZipId(jobId);
-  const [zip] = await db.select().from(audioFilesTable).where(eq(audioFilesTable.id, zipId));
+  const zip = await store.getAudioFile(zipId);
   if (!zip || !(await isUsableZip(zip.filePath))) {
     await updateJob(jobId, { pipelineStage: "zipping", status: "packaging" });
     await createJobZipAndCleanup(jobId, title, signal);
     return;
   }
 
-  const jobFiles = await db.select().from(audioFilesTable).where(eq(audioFilesTable.jobId, jobId));
+  const jobFiles = await store.getAudioFilesByJobId(jobId);
   const oldMp3s = jobFiles.filter(file => file.type === "mp3");
   const filePathsToClean = new Set<string>();
   for (const file of oldMp3s) {
     filePathsToClean.add(file.filePath);
     filePathsToClean.add(`${file.filePath}.partial.mp3`);
   }
-  const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId));
+  const job = await store.getJob(jobId);
   for (const id of job?.outputFileIds ?? []) {
     if (id !== zipId) {
       const outputPath = path.join(OUTPUT_DIR, `${id}.mp3`);
@@ -752,7 +751,7 @@ async function cleanupJobOutputs(jobId: string, title: string, signal: AbortSign
     }
   }
   if (oldMp3s.length > 0) {
-    await db.delete(audioFilesTable).where(inArray(audioFilesTable.id, oldMp3s.map(file => file.id)));
+    await store.deleteAudioFiles(oldMp3s.map(file => file.id));
   }
 
   cleanupJobTemporaryFiles(jobId);
@@ -773,13 +772,10 @@ async function cleanupJobOutputs(jobId: string, title: string, signal: AbortSign
 
 export async function cleanupCompletedJobsWithoutOutputs(jobIds: Iterable<string>): Promise<void> {
   for (const jobId of new Set(jobIds)) {
-    const [job] = await db.select().from(jobsTable).where(eq(jobsTable.id, jobId));
+    const job = await store.getJob(jobId);
     if (!job || job.status !== "done") continue;
 
-    const remainingFiles = await db
-      .select({ id: audioFilesTable.id })
-      .from(audioFilesTable)
-      .where(eq(audioFilesTable.jobId, jobId));
+    const remainingFiles = await store.getAudioFilesByJobId(jobId);
     if (remainingFiles.length > 0) continue;
 
     cleanupJobTemporaryFiles(jobId);
@@ -791,7 +787,7 @@ export async function cleanupCompletedJobsWithoutOutputs(jobIds: Iterable<string
   }
 }
 
-function removeUploadedSourceFile(job: typeof jobsTable.$inferSelect): boolean {
+function removeUploadedSourceFile(job: Job): boolean {
   if (job.sourceType !== "upload" || !job.sourceFilePath) return false;
 
   const uploadRoot = path.resolve(UPLOADS_DIR);

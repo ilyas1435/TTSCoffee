@@ -10,7 +10,7 @@
   "include": ["src"],
   "references": [
     {
-      "path": "../../lib/db"
+      "path": "../../lib/json-store"
     },
     {
       "path": "../../lib/api-zod"

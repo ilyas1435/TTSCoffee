@@ -1,9 +1,73 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { CreateJobForm } from "@/components/CreateJobForm";
 import { JobsSection } from "@/components/JobsSection";
-import { FilesSection } from "@/components/FilesSection";
-import { ActivityLog } from "@/components/ActivityLog";
 import { Headphones, Moon, Sun, Pencil, Check, X } from "lucide-react";
+
+const FilesSection = lazy(async () => {
+  const module = await import("@/components/FilesSection");
+  return { default: module.FilesSection };
+});
+
+const ActivityLog = lazy(async () => {
+  const module = await import("@/components/ActivityLog");
+  return { default: module.ActivityLog };
+});
+
+function DeferredSection({
+  children,
+  label,
+  minHeight,
+}: {
+  children: ReactNode;
+  label: string;
+  minHeight: number;
+}) {
+  const sectionRef = useRef<HTMLDivElement>(null);
+  const [shouldLoad, setShouldLoad] = useState(false);
+
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section) return;
+    if (!("IntersectionObserver" in window)) {
+      setShouldLoad(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) {
+          setShouldLoad(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: "320px 0px" },
+    );
+    observer.observe(section);
+    return () => observer.disconnect();
+  }, []);
+
+  const placeholder = (
+    <div
+      role="status"
+      aria-label={`Loading ${label}`}
+      className="animate-pulse rounded-xl border border-border/50 bg-card/40 p-4"
+      style={{ minHeight }}
+    >
+      <div className="h-4 w-32 rounded bg-muted/70" />
+      <div className="mt-4 h-9 w-full rounded bg-muted/40" />
+    </div>
+  );
+
+  return (
+    <div ref={sectionRef} aria-busy={!shouldLoad}>
+      {shouldLoad ? (
+        <Suspense fallback={placeholder}>{children}</Suspense>
+      ) : (
+        placeholder
+      )}
+    </div>
+  );
+}
 
 function ThemeToggle() {
   const [isDark, setIsDark] = useState(() =>
@@ -90,8 +154,12 @@ export function Home() {
       <main className="container mx-auto px-3 sm:px-4 pt-6 max-w-5xl space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-500 ease-out">
         <CreateJobForm />
         <JobsSection />
-        <FilesSection />
-        <ActivityLog />
+        <DeferredSection label="files" minHeight={200}>
+          <FilesSection />
+        </DeferredSection>
+        <DeferredSection label="activity log" minHeight={56}>
+          <ActivityLog />
+        </DeferredSection>
       </main>
 
       <footer className="container mx-auto max-w-5xl px-4 pt-8 text-xs text-muted-foreground">

@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -19,14 +19,14 @@ export function ActivityLog() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const fetchLogs = async () => {
+  const fetchLogs = useCallback(async () => {
     setLoading(true);
     try {
       const res = await fetch("/api/logs?limit=50");
       if (res.ok) setLogs(await res.json());
     } catch {}
     setLoading(false);
-  };
+  }, []);
 
   const clearLogs = async () => {
     try {
@@ -36,10 +36,11 @@ export function ActivityLog() {
   };
 
   useEffect(() => {
-    if (open) fetchLogs();
-    const interval = setInterval(() => { if (open) fetchLogs(); }, 3000);
-    return () => clearInterval(interval);
-  }, [open]);
+    if (!open) return;
+    void fetchLogs();
+    const interval = window.setInterval(() => void fetchLogs(), 3000);
+    return () => window.clearInterval(interval);
+  }, [open, fetchLogs]);
 
   return (
     <Collapsible open={open} onOpenChange={setOpen}>

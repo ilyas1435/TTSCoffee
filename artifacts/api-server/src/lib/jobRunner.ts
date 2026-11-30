@@ -757,7 +757,7 @@ async function cleanupJobOutputs(jobId: string, title: string, signal: AbortSign
 
   cleanupJobTemporaryFiles(jobId);
   try { fs.unlinkSync(`${zip.filePath}.partial.zip`); } catch { /* no interrupted archive */ }
-  const uploadedSourceRemoved = job ? removeUploadedTextSource(job) : false;
+  const uploadedSourceRemoved = job ? removeUploadedSourceFile(job) : false;
   await updateJob(jobId, {
     status: "done",
     pipelineStage: "done",
@@ -783,7 +783,7 @@ export async function cleanupCompletedJobsWithoutOutputs(jobIds: Iterable<string
     if (remainingFiles.length > 0) continue;
 
     cleanupJobTemporaryFiles(jobId);
-    const uploadedSourceRemoved = removeUploadedTextSource(job);
+    const uploadedSourceRemoved = removeUploadedSourceFile(job);
     await updateJob(jobId, {
       outputFileIds: [],
       ...(uploadedSourceRemoved ? { sourceFilePath: null, sourceFileName: null } : {}),
@@ -791,16 +791,13 @@ export async function cleanupCompletedJobsWithoutOutputs(jobIds: Iterable<string
   }
 }
 
-function removeUploadedTextSource(job: typeof jobsTable.$inferSelect): boolean {
+function removeUploadedSourceFile(job: typeof jobsTable.$inferSelect): boolean {
   if (job.sourceType !== "upload" || !job.sourceFilePath) return false;
 
   const uploadRoot = path.resolve(UPLOADS_DIR);
   const sourcePath = path.resolve(job.sourceFilePath);
-  if (
-    !sourcePath.startsWith(`${uploadRoot}${path.sep}`) ||
-    path.extname(sourcePath).toLowerCase() !== ".txt"
-  ) {
-    logger.warn({ jobId: job.id }, "Skipping cleanup of source outside the uploaded TXT folder");
+  if (!sourcePath.startsWith(`${uploadRoot}${path.sep}`)) {
+    logger.warn({ jobId: job.id }, "Skipping cleanup of source outside the uploads folder");
     return false;
   }
 
@@ -809,7 +806,7 @@ function removeUploadedTextSource(job: typeof jobsTable.$inferSelect): boolean {
     return true;
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
-    logger.warn({ jobId: job.id, err }, "Could not remove uploaded TXT source");
+    logger.warn({ jobId: job.id, err }, "Could not remove uploaded source file");
     return false;
   }
 }

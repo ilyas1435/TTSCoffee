@@ -23,6 +23,14 @@ read_version() {
 
 APP_VERSION="$(read_version)"
 
+show_url() {
+  if [[ -n "${WEB_HOST:-}" ]]; then
+    printf 'https://%s-%s\n' "$WEB_PORT" "$WEB_HOST"
+  else
+    printf 'http://localhost:%s\n' "$WEB_PORT"
+  fi
+}
+
 read_pid() {
   [[ -f "$PID_FILE" ]] || return 1
   local pid
@@ -96,6 +104,7 @@ start_app() {
   clear_stale_pid
   if process_group_running; then
     echo "TTS Coffee is already running (PID $(read_pid)); use 'ttscf status' or 'ttscf restart'."
+    show_url
     return 0
   fi
   if [[ ! -d "$REPO_ROOT/node_modules" ]]; then
@@ -124,8 +133,8 @@ start_app() {
     if process_group_running &&
       curl --silent --fail --max-time 2 "http://127.0.0.1:$WEB_PORT/" >/dev/null &&
       curl --silent --fail --max-time 2 "http://127.0.0.1:$API_PORT/api/healthz" >/dev/null; then
-      echo "TTS Coffee $APP_VERSION is running at http://localhost:$WEB_PORT"
-      echo "API health: http://localhost:$API_PORT/api/healthz"
+      echo "TTS Coffee $APP_VERSION is running."
+      printf 'Open: '; show_url
       return 0
     fi
     if [[ -f "$PID_FILE" ]] && ! process_group_running; then
@@ -175,7 +184,7 @@ show_status() {
   if curl --silent --fail --max-time 3 "http://127.0.0.1:$WEB_PORT/" >/dev/null &&
     curl --silent --fail --max-time 3 "http://127.0.0.1:$API_PORT/api/healthz" >/dev/null; then
     echo "Web and API are responding."
-    echo "Web: http://localhost:$WEB_PORT"
+    printf 'Web: '; show_url
   else
     echo "The process is running, but a service is not responding yet."
     echo "Logs: $LOG_FILE"
@@ -211,6 +220,7 @@ Usage: ttscf <command>
   status    Check app and API health
   update    Pull GitHub changes, sync dependencies, and restart if needed
   version   Print the current app version
+  url       Print the web preview URL (Cloud Shell or localhost)
   logs      Follow the app log
   help      Show this help
 HELP
@@ -241,6 +251,9 @@ case "$command" in
     ;;
   version|--version|-v)
     echo "TTS Coffee $APP_VERSION"
+    ;;
+  url)
+    show_url
     ;;
   logs)
     if [[ -f "$LOG_FILE" ]]; then

@@ -13,17 +13,18 @@ ttscf version
 ttscf start
 ```
 
-Open Cloud Shell Web Preview on port `8080`.
+`ttscf start` prints your clickable Cloud Shell HTTPS preview URL. The preview is private to your Google account.
 
 ## Manage the app
 
 ```bash
 ttscf update
 ttscf status
+ttscf url
 ttscf logs
 ttscf stop
 ```
 
-`ttscf install` installs Node.js 24 when `nvm` is available, then syncs Node and Python dependencies and installs FFmpeg if needed. The app stores private state in `artifacts/api-server/data/app-state.json`; keep that file on persistent storage and do not commit it.
+`ttscf install` installs Node.js 24 when `nvm` is available, the app's Node/Python dependencies, and FFmpeg if needed. Normal installation skips design-sandbox and API-code-generation tools. No PostgreSQL, Tesseract, or Poppler is needed or installed.
 
-For a one-time import from the previous PostgreSQL setup, set `DATABASE_URL` in `.env` and run `make migrate-json` before starting.
+Storage is local JSON: `artifacts/api-server/data/app-state.json`. Keep the data directory on persistent storage; never commit it. Outside Cloud Shell, `ttscf url` prints a localhost URL.

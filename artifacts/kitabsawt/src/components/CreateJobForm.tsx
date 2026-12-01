@@ -59,10 +59,15 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const queueIsBusy = Boolean(queueStatus && (queueStatus.running > 0 || queueStatus.queued > 0));
+
   useEffect(() => {
-    const id = setInterval(() => { refetchQueue(); }, 3000);
+    if (!queueIsBusy) return undefined;
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refetchQueue();
+    }, 7000);
     return () => clearInterval(id);
-  }, [refetchQueue]);
+  }, [queueIsBusy, refetchQueue]);
 
   useEffect(() => {
     fetch("/api/settings")
@@ -222,6 +227,7 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
       }
 
       queryClient.invalidateQueries({ queryKey: ["/api/jobs"] });
+      void refetchQueue();
       reset();
     } catch (e: any) {
       setUploading(false);

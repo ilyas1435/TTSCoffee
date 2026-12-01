@@ -55,7 +55,7 @@ install_cli() {
 
   local bashrc="$HOME/.bashrc"
   if ! grep -Fq 'export PATH="$HOME/.local/bin:$PATH"' "$bashrc" 2>/dev/null; then
-    printf '\n# KitabSawt command-line shortcut\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$bashrc"
+    printf '\n# TTS Coffee command-line shortcut\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$bashrc"
   fi
   export PATH="$user_bin:$PATH"
   echo "Installed ttscf in $target."
@@ -95,7 +95,7 @@ ensure_node() {
 start_app() {
   clear_stale_pid
   if process_group_running; then
-    echo "KitabSawt is already running (PID $(read_pid)); use 'ttscf status' or 'ttscf restart'."
+    echo "TTS Coffee is already running (PID $(read_pid)); use 'ttscf status' or 'ttscf restart'."
     return 0
   fi
   if [[ ! -d "$REPO_ROOT/node_modules" ]]; then
@@ -124,27 +124,27 @@ start_app() {
     if process_group_running &&
       curl --silent --fail --max-time 2 "http://127.0.0.1:$WEB_PORT/" >/dev/null &&
       curl --silent --fail --max-time 2 "http://127.0.0.1:$API_PORT/api/healthz" >/dev/null; then
-      echo "KitabSawt $APP_VERSION is running at http://localhost:$WEB_PORT"
+      echo "TTS Coffee $APP_VERSION is running at http://localhost:$WEB_PORT"
       echo "API health: http://localhost:$API_PORT/api/healthz"
       return 0
     fi
     if [[ -f "$PID_FILE" ]] && ! process_group_running; then
       rm -f "$PID_FILE"
-      echo "KitabSawt failed to start. Recent log output:" >&2
+      echo "TTS Coffee failed to start. Recent log output:" >&2
       tail -n 60 "$LOG_FILE" >&2 || true
       return 1
     fi
     sleep 1
   done
 
-  echo "KitabSawt is still starting; inspect logs with 'ttscf logs'." >&2
+  echo "TTS Coffee is still starting; inspect logs with 'ttscf logs'." >&2
   return 1
 }
 
 stop_app() {
   clear_stale_pid
   if ! process_group_running; then
-    echo "KitabSawt is not running."
+    echo "TTS Coffee is not running."
     return 0
   fi
   local pid attempt
@@ -153,25 +153,25 @@ stop_app() {
   for attempt in {1..15}; do
     if ! kill -0 -- "-$pid" 2>/dev/null; then
       rm -f "$PID_FILE"
-      echo "KitabSawt stopped."
+      echo "TTS Coffee stopped."
       return 0
     fi
     sleep 1
   done
   kill -KILL -- "-$pid" 2>/dev/null || true
   rm -f "$PID_FILE"
-  echo "Stopped KitabSawt."
+  echo "Stopped TTS Coffee."
 }
 
 show_status() {
   clear_stale_pid
   if ! process_group_running; then
-    echo "KitabSawt is stopped."
+    echo "TTS Coffee is stopped."
     return 1
   fi
   local pid
   pid="$(read_pid)"
-  echo "KitabSawt $APP_VERSION is running (PID $pid)."
+  echo "TTS Coffee $APP_VERSION is running (PID $pid)."
   if curl --silent --fail --max-time 3 "http://127.0.0.1:$WEB_PORT/" >/dev/null &&
     curl --silent --fail --max-time 3 "http://127.0.0.1:$API_PORT/api/healthz" >/dev/null; then
     echo "Web and API are responding."
@@ -200,7 +200,7 @@ update_app() {
 
 show_help() {
   cat <<'HELP'
-KitabSawt command line
+TTS Coffee command line
 
 Usage: ttscf <command>
 
@@ -240,13 +240,13 @@ case "$command" in
     update_app
     ;;
   version|--version|-v)
-    echo "KitabSawt $APP_VERSION"
+    echo "TTS Coffee $APP_VERSION"
     ;;
   logs)
     if [[ -f "$LOG_FILE" ]]; then
       tail -n 80 -f "$LOG_FILE"
     else
-      echo "No app log exists yet. Start KitabSawt with 'ttscf start' first."
+      echo "No app log exists yet. Start TTS Coffee with 'ttscf start' first."
     fi
     ;;
   help|--help|-h)

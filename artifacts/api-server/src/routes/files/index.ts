@@ -13,6 +13,31 @@ import { decryptSetting, readSettings } from "../../lib/settings";
 const execFileAsync = promisify(execFile);
 const router = Router();
 
+function removeOutputFile(filePath: string): void {
+  const outputRoot = path.resolve(OUTPUT_DIR);
+  const resolvedPath = path.resolve(filePath);
+  if (!resolvedPath.startsWith(`${outputRoot}${path.sep}`)) {
+    throw new Error("Refusing to remove a file outside the output folder.");
+  }
+  try {
+    fs.unlinkSync(resolvedPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+}
+
+function removeAudioFileAndPartials(file: AudioFile): void {
+  if (!file.filePath) return;
+  for (const filePath of [
+    file.filePath,
+    `${file.filePath}.partial.mp3`,
+    `${file.filePath}.partial.zip`,
+    `${file.filePath}.partial.mp3.list.txt`,
+  ]) {
+    removeOutputFile(filePath);
+  }
+}
+
 // ── List ──────────────────────────────────────────────────────────────────────
 
 router.get("/", async (req: Request, res: Response) => {
@@ -233,7 +258,7 @@ router.post("/delete-batch", async (req: Request, res: Response) => {
     if (!ids?.length) { res.status(400).json({ error: "ids required" }); return; }
     const files = await store.getAudioFilesByIds(ids);
     const relatedJobIds = [...new Set(files.map(file => file.jobId).filter((jobId): jobId is string => Boolean(jobId)))];
-    for (const f of files) { try { if (f.filePath) fs.unlinkSync(f.filePath); } catch { /* ignore */ } }
+    for (const file of files) removeAudioFileAndPartials(file);
     await store.deleteAudioFiles(ids);
     await cleanupCompletedJobsWithoutOutputs(relatedJobIds);
     res.status(204).end();
@@ -247,6 +272,9 @@ router.post("/delete-batch", async (req: Request, res: Response) => {
 // After successful compression, the source audio files are deleted automatically.
 
 router.post("/zip", async (req: Request, res: Response) => {
+  let outPath: string | undefined;
+  let partialPath: string | undefined;
+  let outputRegistered = false;
   try {
     const { ids, name } = req.body;
     if (!ids?.length || !name) { res.status(400).json({ error: "ids and name required" }); return; }
@@ -257,14 +285,19 @@ router.post("/zip", async (req: Request, res: Response) => {
     // Only compress files that exist on disk
     const existing = files.filter(f => f.filePath && fs.existsSync(f.filePath));
     if (!existing.length) { res.status(422).json({ error: "None of the selected files exist on disk" }); return; }
+    if (existing.length === 1) {
+      res.status(409).json({ error: "A single file does not need a ZIP archive." });
+      return;
+    }
 
     const fileId = uuidv4();
     const safeN = name.replace(/[^\u0600-\u06FF\u0750-\u077Fa-zA-Z0-9 _-]/g, "").trim() || "archive";
     const outName = safeN.endsWith(".zip") ? safeN : `${safeN}.zip`;
-    const outPath = path.join(OUTPUT_DIR, `${fileId}.zip`);
+    outPath = path.join(OUTPUT_DIR, `${fileId}.zip`);
+    partialPath = `${outPath}.partial.zip`;
 
     const zipInput = JSON.stringify({
-      out: outPath,
+      out: partialPath,
       files: existing.map(f => ({ path: f.filePath, name: f.name })),
     });
 
@@ -275,29 +308,37 @@ with zipfile.ZipFile(data['out'], 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as
     for f in data['files']:
         if os.path.exists(f['path']):
             zf.write(f['path'], f['name'])
+    if not zf.namelist() or zf.testzip():
+        raise RuntimeError('ZIP integrity check failed')
 `, zipInput], { maxBuffer: 10 * 1024 * 1024 });
 
-    if (!fs.existsSync(outPath)) {
+    if (!fs.existsSync(partialPath)) {
       res.status(500).json({ error: "ZIP file was not created" }); return;
     }
+    fs.renameSync(partialPath, outPath);
 
     const stats = fs.statSync(outPath);
     const inserted = await store.createAudioFile({
       id: fileId, name: outName, size: stats.size,
       type: "zip", filePath: outPath, archiveStatus: "idle",
     });
+    outputRegistered = true;
 
     // ── Cleanup: delete the source audio files that were compressed ──────────
     const sourceIds = existing.map(f => f.id);
     const relatedJobIds = [...new Set(existing.map(file => file.jobId).filter((jobId): jobId is string => Boolean(jobId)))];
     for (const f of existing) {
-      try { fs.unlinkSync(f.filePath); } catch { /* ignore */ }
+      removeAudioFileAndPartials(f);
     }
     await store.deleteAudioFiles(sourceIds);
     await cleanupCompletedJobsWithoutOutputs(relatedJobIds);
 
     res.status(201).json(serializeFile(inserted));
   } catch (err) {
+    if (!outputRegistered) {
+      if (partialPath) { try { fs.unlinkSync(partialPath); } catch { /* cleanup is best effort after failure */ } }
+      if (outPath) { try { fs.unlinkSync(outPath); } catch { /* cleanup is best effort after failure */ } }
+    }
     req.log.error(err);
     res.status(500).json({ error: `Failed to create ZIP: ${err instanceof Error ? err.message : String(err)}` });
   }
@@ -308,7 +349,7 @@ with zipfile.ZipFile(data['out'], 'w', zipfile.ZIP_DEFLATED, allowZip64=True) as
 router.delete("/:id", async (req: Request, res: Response) => {
   try {
     const file = await store.getAudioFile(String(req.params.id));
-    if (file?.filePath) { try { fs.unlinkSync(file.filePath); } catch { /* ignore */ } }
+    if (file) removeAudioFileAndPartials(file);
     await store.deleteAudioFiles([String(req.params.id)]);
     if (file?.jobId) await cleanupCompletedJobsWithoutOutputs([file.jobId]);
     res.status(204).end();

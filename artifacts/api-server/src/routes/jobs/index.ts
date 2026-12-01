@@ -2,7 +2,7 @@ import { Router, Request, Response } from "express";
 import multer from "multer";
 import { v4 as uuidv4 } from "uuid";
 import { store, type Job } from "@workspace/json-store";
-import { startJob, cancelJob, UPLOADS_DIR, getQueueStatus } from "../../lib/jobRunner";
+import { startJob, cancelJob, forgetCancelledJob, UPLOADS_DIR, getQueueStatus } from "../../lib/jobRunner";
 import * as path from "path";
 import * as fs from "fs";
 
@@ -167,8 +167,12 @@ router.get("/:id", async (req: Request, res: Response) => {
 
 router.delete("/:id", async (req: Request, res: Response) => {
   try {
-    cancelJob(String(req.params.id));
-    await store.deleteJob(String(req.params.id));
+    const jobId = String(req.params.id);
+    const job = await store.getJob(jobId);
+    if (!job) { res.status(404).json({ error: "Not found" }); return; }
+    await cancelJob(jobId);
+    await store.deleteJob(jobId);
+    forgetCancelledJob(jobId);
     res.status(204).end();
   } catch (err) {
     req.log.error(err);
@@ -178,9 +182,11 @@ router.delete("/:id", async (req: Request, res: Response) => {
 
 router.post("/:id/cancel", async (req: Request, res: Response) => {
   try {
-    cancelJob(String(req.params.id));
-    await store.updateJob(String(req.params.id), { status: "cancelled" });
-    const job = await store.getJob(String(req.params.id));
+    const jobId = String(req.params.id);
+    const existing = await store.getJob(jobId);
+    if (!existing) { res.status(404).json({ error: "Not found" }); return; }
+    await cancelJob(jobId);
+    const job = await store.getJob(jobId);
     if (!job) { res.status(404).json({ error: "Not found" }); return; }
     res.json(serializeJob(job));
   } catch (err) {

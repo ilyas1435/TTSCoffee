@@ -4,7 +4,7 @@ import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Activity, XCircle, Play, Trash2, ChevronDown, ChevronUp } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 
@@ -27,11 +27,18 @@ const STATUS_LABEL: Record<string, string> = {
   cancelled: "Cancelled",
 };
 
+const ACTIVE_JOB_STATUSES = new Set(["queued", "extracting", "formatting", "converting", "packaging"]);
+
 export function JobsSection() {
   const queryClient = useQueryClient();
   const { data: jobs, refetch } = useListJobs();
   const cancelJob = useCancelJob({
-    mutation: { onSuccess: () => queryClient.invalidateQueries({ queryKey: ["/api/jobs"] }) },
+    mutation: { onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["/api/jobs"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/files"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/storage"] });
+      queryClient.invalidateQueries({ queryKey: ["/api/jobs/queue-status"] });
+    } },
   });
   const deleteJob = useDeleteJob({
     mutation: {
@@ -47,13 +54,29 @@ export function JobsSection() {
   });
 
   const [expandedJobs, setExpandedJobs] = useState<Record<string, boolean>>({});
+  const previousStatuses = useRef(new Map<string, string>());
 
-  const activeJobs = jobs?.filter(j => !["done", "cancelled", "failed"].includes(j.status)) || [];
-  const hasActiveJobs = activeJobs.length > 0;
+  const hasActiveJobs = jobs?.some(job => ACTIVE_JOB_STATUSES.has(job.status)) ?? false;
+
+  useEffect(() => {
+    if (!jobs) return;
+    const outputChanged = jobs.some(job =>
+      previousStatuses.current.has(job.id) &&
+      previousStatuses.current.get(job.id) !== job.status &&
+      ["done", "cancelled"].includes(job.status),
+    );
+    previousStatuses.current = new Map(jobs.map(job => [job.id, job.status]));
+    if (outputChanged) {
+      void queryClient.invalidateQueries({ queryKey: ["/api/files"] });
+      void queryClient.invalidateQueries({ queryKey: ["/api/storage"] });
+    }
+  }, [jobs, queryClient]);
 
   useEffect(() => {
     if (!hasActiveJobs) return undefined;
-    const interval = setInterval(refetch, 1500);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refetch();
+    }, 6000);
     return () => clearInterval(interval);
   }, [hasActiveJobs, refetch]);
 

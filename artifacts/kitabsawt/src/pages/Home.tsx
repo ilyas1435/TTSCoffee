@@ -143,7 +143,7 @@ export function Home() {
             <Headphones className="w-4 h-4" />
           </div>
           <h1 className="text-lg font-extrabold tracking-tight bg-gradient-to-r from-primary to-secondary bg-clip-text text-transparent">
-            KitabSawt
+            TTS Coffee
           </h1>
           <span className="text-[11px] px-2 py-0.5 rounded-full bg-primary/10 text-primary font-bold tracking-wide">
             TTS
@@ -172,7 +172,7 @@ export function Home() {
 
       <footer className="container mx-auto max-w-5xl px-4 pt-8 text-xs text-muted-foreground">
         <div className="flex flex-col sm:flex-row items-center justify-between gap-3 border-t border-border/60 pt-5">
-          <span>KitabSawt · fast, private book-to-audio conversion</span>
+          <span>TTS Coffee · fast, private text-to-audio conversion</span>
           {editingProfile ? (
             <div className="flex items-center gap-1.5 w-full sm:w-auto">
               <input

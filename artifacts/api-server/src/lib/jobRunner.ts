@@ -87,6 +87,8 @@ class Semaphore {
 }
 
 const activeJobs = new Map<string, AbortController>();
+const runningJobPromises = new Map<string, Promise<void>>();
+const cancellationRequested = new Set<string>();
 const scheduledJobs = new Set<string>();
 
 // ── Global job queue: max 10 concurrent jobs, rest wait ──────────────────────────────────────
@@ -101,7 +103,7 @@ async function dequeueNext() {
   runningJobs++;
   try {
     await updateJob(nextId, { status: "queued" });
-    await runJob(nextId);
+    await runTrackedJob(nextId);
   } finally {
     scheduledJobs.delete(nextId);
     runningJobs--;
@@ -113,17 +115,27 @@ async function updateJob(id: string, fields: Partial<Job>) {
   await store.updateJob(id, { ...fields, updatedAt: new Date() });
 }
 
+async function runTrackedJob(jobId: string): Promise<void> {
+  const run = runJob(jobId);
+  runningJobPromises.set(jobId, run);
+  try {
+    await run;
+  } finally {
+    if (runningJobPromises.get(jobId) === run) runningJobPromises.delete(jobId);
+  }
+}
+
 export async function startJob(jobId: string) {
-  if (scheduledJobs.has(jobId) || activeJobs.has(jobId)) return;
+  if (cancellationRequested.has(jobId) || scheduledJobs.has(jobId) || activeJobs.has(jobId)) return;
   const job = await store.getJob(jobId);
-  if (!job) return;
+  if (!job || job.status === "cancelled" || cancellationRequested.has(jobId)) return;
 
   scheduledJobs.add(jobId);
   // If we have capacity, run immediately; otherwise queue it
   if (runningJobs < MAX_CONCURRENT_JOBS) {
     runningJobs++;
     try {
-      await runJob(jobId);
+      await runTrackedJob(jobId);
     } finally {
       scheduledJobs.delete(jobId);
       runningJobs--;
@@ -147,13 +159,22 @@ export async function startJob(jobId: string) {
 
 async function runJob(jobId: string) {
   const job = await store.getJob(jobId);
-  if (!job) return;
+  if (!job) {
+    cancellationRequested.delete(jobId);
+    return;
+  }
   const controller = new AbortController();
   activeJobs.set(jobId, controller);
+  if (cancellationRequested.has(jobId)) controller.abort();
   try {
     await logActivity("info", "job", "Pipeline started", `title=${job.title} type=${job.sourceType}`, jobId);
     await runJobPipeline(job, controller.signal);
-    await logActivity("info", "job", "Pipeline complete", `title=${job.title}`, jobId);
+    if (controller.signal.aborted) {
+      await updateJob(jobId, { status: "cancelled" });
+      await logActivity("warn", "job", "Pipeline cancelled", `title=${job.title}`, jobId);
+    } else {
+      await logActivity("info", "job", "Pipeline complete", `title=${job.title}`, jobId);
+    }
   } catch (err: unknown) {
     if (controller.signal.aborted) {
       await updateJob(jobId, { status: "cancelled" });
@@ -169,14 +190,45 @@ async function runJob(jobId: string) {
   }
 }
 
-export function cancelJob(jobId: string) {
+export async function cancelJob(jobId: string): Promise<void> {
   const controller = activeJobs.get(jobId);
-  if (controller) controller.abort();
+  cancellationRequested.add(jobId);
+  controller?.abort();
   const queuedIndex = jobQueue.indexOf(jobId);
   if (queuedIndex >= 0) {
     jobQueue.splice(queuedIndex, 1);
     scheduledJobs.delete(jobId);
   }
+
+  const running = runningJobPromises.get(jobId);
+  if (running) {
+    try {
+      await running;
+    } catch (err) {
+      logger.warn({ jobId, err }, "Job stopped with an error during cancellation");
+    }
+  }
+
+  const job = await store.getJob(jobId);
+  if (!job) {
+    cancellationRequested.delete(jobId);
+    return;
+  }
+  const sourceRemoved = await removeJobArtifacts(jobId, job);
+  await updateJob(jobId, {
+    status: "cancelled",
+    currentOperation: "Cancelled",
+    estimatedSecondsLeft: 0,
+    outputFileIds: [],
+    sourceText: null,
+    sourceUrl: null,
+    sourceFilePath: sourceRemoved ? null : job.sourceFilePath,
+    sourceFileName: sourceRemoved ? null : job.sourceFileName,
+  });
+}
+
+export function forgetCancelledJob(jobId: string): void {
+  cancellationRequested.delete(jobId);
 }
 
 export function getQueueStatus() {
@@ -220,20 +272,10 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
     return;
   }
 
-  if (pipelineStage === "zipping") {
+  if (pipelineStage === "zipping" || pipelineStage === "cleaning") {
     await updateJob(jobId, {
       status: "packaging",
-      currentOperation: "Resuming ZIP creation...",
-      pipelineStage,
-    });
-    await createJobZipAndCleanup(jobId, job.title, signal);
-    return;
-  }
-
-  if (pipelineStage === "cleaning") {
-    await updateJob(jobId, {
-      status: "packaging",
-      currentOperation: "Resuming file cleanup...",
+      currentOperation: pipelineStage === "zipping" ? "Resuming ZIP creation..." : "Resuming output cleanup...",
       pipelineStage,
     });
     await cleanupJobOutputs(jobId, job.title, signal);
@@ -383,6 +425,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
             if (!written) throw new Error("TTS returned an empty audio chunk");
             break; // success
           } catch (e) {
+            if (signal.aborted) return;
             attempts++;
             const msg = e instanceof Error ? e.message : String(e);
             if (attempts >= maxAttempts) {
@@ -473,7 +516,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
 
     if (subFiles.length === 0) continue;
     try { fs.unlinkSync(segFile); } catch { /* does not exist */ }
-    await mergeMp3s(subFiles, segFile, { fastCopy: true, bitrate, channels, encodingMode, sampleRate });
+    await mergeMp3s(subFiles, segFile, { fastCopy: true, bitrate, channels, encodingMode, sampleRate }, signal);
 
     segmentMp3s.push(segFile);
 
@@ -545,7 +588,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
         progress: 94 + Math.round(((pi + 1) / parts.length) * 4),
       });
       try { fs.unlinkSync(outPath); } catch { /* no previous output */ }
-      await mergeMp3s(parts[pi], outPath, { bitrate, channels, encodingMode, sampleRate });
+      await mergeMp3s(parts[pi], outPath, { bitrate, channels, encodingMode, sampleRate }, signal);
     }
 
     if (!(await isUsableMp3(outPath))) {
@@ -572,13 +615,17 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
     await updateJob(jobId, { outputFileIds: [...outputFileIds] });
   }
 
-  await advanceToStage(
-    "zipping",
-    "packaging",
-    `Bundling ${outputFileIds.length} audio file(s) into ZIP...`,
-    99,
-  );
-  await createJobZipAndCleanup(jobId, job.title, signal);
+  if (outputFileIds.length === 1) {
+    await advanceToStage("cleaning", "packaging", "Keeping the single MP3 and removing temporary files...", 99);
+  } else {
+    await advanceToStage(
+      "zipping",
+      "packaging",
+      `Bundling ${outputFileIds.length} audio files into ZIP...`,
+      99,
+    );
+  }
+  await cleanupJobOutputs(jobId, job.title, signal);
 }
 
 // ── Duration ───────────────────────────────────────────────────────────────────────
@@ -721,53 +768,167 @@ async function createJobZipAndCleanup(jobId: string, title: string, signal: Abor
 
 async function cleanupJobOutputs(jobId: string, title: string, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
+
+  const job = await store.getJob(jobId);
+  if (!job) throw new Error("Cannot clean job outputs: job record is missing");
+
   const zipId = jobZipId(jobId);
   const zip = await store.getAudioFile(zipId);
-  if (!zip || !(await isUsableZip(zip.filePath))) {
-    await updateJob(jobId, { pipelineStage: "zipping", status: "packaging" });
-    await createJobZipAndCleanup(jobId, title, signal);
+  const expectedZipPath = path.join(OUTPUT_DIR, `${zipId}.zip`);
+  const zipPath = zip?.filePath ?? expectedZipPath;
+
+  if (await isUsableZip(zipPath)) {
+    if (!zip) {
+      await createJobZipAndCleanup(jobId, title, signal);
+      return;
+    }
+
+    const jobFiles = await store.getAudioFilesByJobId(jobId);
+    const obsoleteFiles = jobFiles.filter(file => file.id !== zipId);
+    for (const file of obsoleteFiles) {
+      removeOutputFile(file.filePath, jobId);
+      removeOutputFile(`${file.filePath}.partial.mp3`, jobId);
+      removeOutputFile(`${file.filePath}.partial.zip`, jobId);
+    }
+    for (const id of job.outputFileIds ?? []) {
+      if (id === zipId) continue;
+      const outputPath = path.join(OUTPUT_DIR, `${id}.mp3`);
+      removeOutputFile(outputPath, jobId);
+      removeOutputFile(`${outputPath}.partial.mp3`, jobId);
+      removeOutputFile(`${outputPath}.partial.mp3.list.txt`, jobId);
+    }
+    await store.deleteAudioFiles(obsoleteFiles.map(file => file.id));
+    cleanupJobTemporaryFiles(jobId);
+    removeOutputFile(`${zipPath}.partial.zip`, jobId);
+    await completeJobWithOutput(jobId, [zipId], "ZIP ready");
+    await logActivity("info", "zip", "Job outputs bundled", `Outputs retained in ${zip.name}`, jobId).catch(() => {});
     return;
   }
 
   const jobFiles = await store.getAudioFilesByJobId(jobId);
-  const oldMp3s = jobFiles.filter(file => file.type === "mp3");
-  const filePathsToClean = new Set<string>();
-  for (const file of oldMp3s) {
-    filePathsToClean.add(file.filePath);
-    filePathsToClean.add(`${file.filePath}.partial.mp3`);
+  const validMp3s: AudioFile[] = [];
+  for (const file of jobFiles) {
+    if (file.type === "mp3" && await isUsableMp3(file.filePath)) validMp3s.push(file);
   }
-  const job = await store.getJob(jobId);
-  for (const id of job?.outputFileIds ?? []) {
-    if (id !== zipId) {
-      const outputPath = path.join(OUTPUT_DIR, `${id}.mp3`);
-      filePathsToClean.add(outputPath);
-      filePathsToClean.add(`${outputPath}.partial.mp3`);
-    }
+  const validIds = new Set(validMp3s.map(file => file.id));
+  const expectedIds = (job.outputFileIds ?? []).filter(id => id !== zipId);
+  if (expectedIds.some(id => !validIds.has(id))) {
+    throw new Error("A completed audio part is missing or invalid; keeping source files for recovery.");
   }
 
-  for (const filePath of filePathsToClean) {
-    try { fs.unlinkSync(filePath); } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  if (validMp3s.length === 1) {
+    const finalFile = validMp3s[0];
+    const obsoleteFiles = jobFiles.filter(file => file.id !== finalFile.id);
+    for (const file of obsoleteFiles) {
+      removeOutputFile(file.filePath, jobId);
+      removeOutputFile(`${file.filePath}.partial.mp3`, jobId);
+      removeOutputFile(`${file.filePath}.partial.zip`, jobId);
     }
+    for (const id of job.outputFileIds ?? []) {
+      if (id === finalFile.id || id === zipId) continue;
+      const outputPath = path.join(OUTPUT_DIR, `${id}.mp3`);
+      removeOutputFile(outputPath, jobId);
+      removeOutputFile(`${outputPath}.partial.mp3`, jobId);
+      removeOutputFile(`${outputPath}.partial.mp3.list.txt`, jobId);
+    }
+    removeOutputFile(zipPath, jobId);
+    removeOutputFile(`${expectedZipPath}.partial.zip`, jobId);
+    await store.deleteAudioFiles(obsoleteFiles.map(file => file.id));
+    cleanupJobTemporaryFiles(jobId);
+    await completeJobWithOutput(jobId, [finalFile.id], "MP3 ready");
+    await logActivity("info", "job", "Single audio file retained", finalFile.name, jobId).catch(() => {});
+    return;
   }
-  if (oldMp3s.length > 0) {
-    await store.deleteAudioFiles(oldMp3s.map(file => file.id));
+
+  if (validMp3s.length > 1) {
+    await updateJob(jobId, {
+      pipelineStage: "zipping",
+      status: "packaging",
+      currentOperation: `Bundling ${validMp3s.length} audio files into ZIP...`,
+      progress: 99,
+    });
+    await createJobZipAndCleanup(jobId, title, signal);
+    return;
   }
+
+  if (zip) {
+    removeOutputFile(zipPath, jobId);
+    await store.deleteAudioFiles([zipId]);
+  }
+  removeOutputFile(`${expectedZipPath}.partial.zip`, jobId);
+  throw new Error("No valid final audio file was found to keep or package.");
+}
+
+async function completeJobWithOutput(
+  jobId: string,
+  outputFileIds: string[],
+  currentOperation: string,
+): Promise<void> {
+  const job = await store.getJob(jobId);
+  if (!job) throw new Error("Cannot finish job: job record is missing");
 
   cleanupJobTemporaryFiles(jobId);
-  try { fs.unlinkSync(`${zip.filePath}.partial.zip`); } catch { /* no interrupted archive */ }
-  const uploadedSourceRemoved = job ? removeUploadedSourceFile(job) : false;
+  const uploadedSourceRemoved = removeUploadedSourceFile(job);
   await updateJob(jobId, {
     status: "done",
     pipelineStage: "done",
     progress: 100,
-    currentOperation: "ZIP ready",
-    outputFileIds: [zipId],
-    processedPages: job?.totalPages ?? 0,
+    currentOperation,
+    outputFileIds,
+    processedPages: job.totalPages ?? 0,
     estimatedSecondsLeft: 0,
-    ...(uploadedSourceRemoved ? { sourceFilePath: null, sourceFileName: null } : {}),
+    sourceText: null,
+    sourceUrl: null,
+    sourceFileName: null,
+    ...(uploadedSourceRemoved || job.sourceType !== "upload" || !job.sourceFilePath
+      ? { sourceFilePath: null }
+      : {}),
   });
-  await logActivity("info", "zip", "Job outputs bundled", `${oldMp3s.length} MP3 file(s) added to ${zip.name}`, jobId).catch(() => {});
+}
+
+function removeOutputFile(filePath: string, jobId: string): void {
+  const outputRoot = path.resolve(OUTPUT_DIR);
+  const resolvedPath = path.resolve(filePath);
+  if (!resolvedPath.startsWith(`${outputRoot}${path.sep}`)) {
+    logger.warn({ jobId }, "Skipping cleanup of an output outside the output folder");
+    return;
+  }
+  try {
+    fs.unlinkSync(resolvedPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+  }
+}
+
+async function removeJobArtifacts(jobId: string, job: Job): Promise<boolean> {
+  const files = await store.getAudioFilesByJobId(jobId);
+  const zipId = jobZipId(jobId);
+  const fileIds = new Set([
+    ...files.map(file => file.id),
+    ...(job.outputFileIds ?? []),
+    zipId,
+  ]);
+  const paths = new Set<string>();
+
+  for (const file of files) {
+    paths.add(file.filePath);
+    paths.add(`${file.filePath}.partial.mp3`);
+    paths.add(`${file.filePath}.partial.zip`);
+  }
+  for (const id of fileIds) {
+    const extension = id === zipId ? ".zip" : ".mp3";
+    const outputPath = path.join(OUTPUT_DIR, `${id}${extension}`);
+    paths.add(outputPath);
+    paths.add(`${outputPath}.partial.mp3`);
+    paths.add(`${outputPath}.partial.zip`);
+    paths.add(`${outputPath}.partial.mp3.list.txt`);
+  }
+
+  for (const filePath of paths) removeOutputFile(filePath, jobId);
+  cleanupJobTemporaryFiles(jobId);
+  const sourceRemoved = removeUploadedSourceFile(job);
+  await store.deleteAudioFiles([...fileIds]);
+  return sourceRemoved || job.sourceType !== "upload" || !job.sourceFilePath;
 }
 
 export async function cleanupCompletedJobsWithoutOutputs(jobIds: Iterable<string>): Promise<void> {
@@ -782,7 +943,12 @@ export async function cleanupCompletedJobsWithoutOutputs(jobIds: Iterable<string
     const uploadedSourceRemoved = removeUploadedSourceFile(job);
     await updateJob(jobId, {
       outputFileIds: [],
-      ...(uploadedSourceRemoved ? { sourceFilePath: null, sourceFileName: null } : {}),
+      sourceText: null,
+      sourceUrl: null,
+      sourceFileName: null,
+      ...(uploadedSourceRemoved || job.sourceType !== "upload" || !job.sourceFilePath
+        ? { sourceFilePath: null }
+        : {}),
     });
   }
 }
@@ -803,20 +969,25 @@ function removeUploadedSourceFile(job: Job): boolean {
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
     logger.warn({ jobId: job.id, err }, "Could not remove uploaded source file");
-    return false;
+    throw err;
   }
 }
 
 function cleanupJobTemporaryFiles(jobId: string): void {
-  for (const dir of [UPLOADS_DIR]) {
-    let names: string[] = [];
-    try { names = fs.readdirSync(dir); } catch { continue; }
-    for (const name of names) {
-      if (
-        name.startsWith(`${jobId}_`) &&
-        (name.endsWith(".mp3") || name.endsWith(".mp3.done") || name.endsWith(".list.txt"))
-      ) {
-        try { fs.unlinkSync(path.join(dir, name)); } catch { /* retry is safe */ }
+  let names: string[] = [];
+  try { names = fs.readdirSync(UPLOADS_DIR); } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw err;
+  }
+  for (const name of names) {
+    if (
+      name.startsWith(`${jobId}_`) &&
+      (name.endsWith(".mp3") || name.endsWith(".mp3.done") || name.endsWith(".list.txt") || name.endsWith(".txt"))
+    ) {
+      try {
+        fs.unlinkSync(path.join(UPLOADS_DIR, name));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
       }
     }
   }
@@ -848,8 +1019,9 @@ async function runEdgeTTS(
       else reject(new Error(`edge_tts (${code}): ${stderr.substring(0, 200)}`));
     });
     proc.on("error", (err) => {
-      if ((err as NodeJS.ErrnoException).code === "ABORT_ERR") resolve();
-      else reject(err);
+      // Abort emits an error before the child has actually exited. Wait for
+      // close so cancellation cleanup cannot race with late subprocess writes.
+      if ((err as NodeJS.ErrnoException).code !== "ABORT_ERR") reject(err);
     });
   });
 }
@@ -884,7 +1056,8 @@ async function writeTTSChunk(
 
 async function mergeMp3s(
   inputFiles: string[], outFile: string,
-  opts: { bitrate: string; channels: string; encodingMode: string; sampleRate: number; fastCopy?: boolean }
+  opts: { bitrate: string; channels: string; encodingMode: string; sampleRate: number; fastCopy?: boolean },
+  signal: AbortSignal,
 ): Promise<void> {
   if (inputFiles.length === 0) throw new Error("Cannot merge an empty audio part");
   const ch = opts.channels === "mono" ? "1" : "2";
@@ -906,7 +1079,7 @@ async function mergeMp3s(
     if (inputFiles.length === 1) {
       await execFileAsync("ffmpeg", [
         "-y", "-i", inputFiles[0], "-ar", String(opts.sampleRate), "-ac", ch, ...enc, partialOut,
-      ]);
+      ], { signal });
     } else {
       const validFiles = inputFiles.filter(f => {
         try {
@@ -919,7 +1092,7 @@ async function mergeMp3s(
       await execFileAsync("ffmpeg", [
         "-y", "-f", "concat", "-safe", "0", "-i", listFile,
         "-ar", String(opts.sampleRate), "-ac", ch, ...enc, partialOut,
-      ]);
+      ], { signal });
     }
 
     if (!fs.existsSync(partialOut) || fs.statSync(partialOut).size === 0) {

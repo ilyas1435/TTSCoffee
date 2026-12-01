@@ -19,13 +19,24 @@ export function ActivityLog() {
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [loading, setLoading] = useState(false);
 
-  const fetchLogs = useCallback(async () => {
-    setLoading(true);
+  const fetchLogs = useCallback(async (showLoading = false) => {
+    if (showLoading) setLoading(true);
     try {
       const res = await fetch("/api/logs?limit=50");
-      if (res.ok) setLogs(await res.json());
-    } catch {}
-    setLoading(false);
+      if (res.ok) {
+        const nextLogs: LogEntry[] = await res.json();
+        setLogs(current =>
+          current.length === nextLogs.length &&
+          current.every((entry, index) => entry.id === nextLogs[index]?.id)
+            ? current
+            : nextLogs,
+        );
+      }
+    } catch {
+      // Keep the last successful log view when the server is temporarily unavailable.
+    } finally {
+      if (showLoading) setLoading(false);
+    }
   }, []);
 
   const clearLogs = async () => {
@@ -37,8 +48,10 @@ export function ActivityLog() {
 
   useEffect(() => {
     if (!open) return;
-    void fetchLogs();
-    const interval = window.setInterval(() => void fetchLogs(), 3000);
+    void fetchLogs(true);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void fetchLogs();
+    }, 10000);
     return () => window.clearInterval(interval);
   }, [open, fetchLogs]);
 

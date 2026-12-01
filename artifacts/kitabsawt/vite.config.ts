@@ -36,6 +36,9 @@ export default defineConfig({
     strictPort: true,
     host: "0.0.0.0",
     allowedHosts: true,
+    watch: {
+      ignored: ["**/data/**", "**/.ttscf/**", "**/*.log"],
+    },
     ...(apiProxyTarget
       ? { proxy: { "/api": { target: apiProxyTarget, changeOrigin: true } } }
       : {}),

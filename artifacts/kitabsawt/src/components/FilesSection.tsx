@@ -86,7 +86,9 @@ export function FilesSection() {
 
   useEffect(() => {
     if (!anyUploading) return undefined;
-    const interval = setInterval(refetch, 2000);
+    const interval = window.setInterval(() => {
+      if (document.visibilityState === "visible") void refetch();
+    }, 8000);
     return () => clearInterval(interval);
   }, [anyUploading, refetch]);
 
@@ -118,11 +120,17 @@ export function FilesSection() {
   };
 
   const handleBulkZip = async () => {
-    if (!selectedIds.size) return;
+    const selectedAudio = files.filter(file =>
+      selectedIds.has(file.id) && (file.type === "mp3" || file.type === "zip"),
+    );
+    if (selectedAudio.length < 2) {
+      toast({ title: "ZIP not needed", description: "Select at least two files to create an archive." });
+      return;
+    }
     const name = prompt("Enter name for ZIP file:");
     if (!name) return;
     try {
-      await createZip.mutateAsync({ data: { ids: Array.from(selectedIds), name } });
+      await createZip.mutateAsync({ data: { ids: selectedAudio.map(file => file.id), name } });
       setSelectedIds(new Set());
       invalidate();
       toast({ title: "ZIP created" });
@@ -324,7 +332,7 @@ export function FilesSection() {
                     onClick={() => setBulkArchiveDialog({
                       isOpen: true,
                       identifier: "kitabsawt-collection",
-                      title: "KitabSawt Audio Collection",
+                      title: "TTS Coffee Audio Collection",
                       description: "",
                     })}
                     className="bg-background"
@@ -333,9 +341,11 @@ export function FilesSection() {
                     Send to Archive ({selectedArchiveCount})
                   </Button>
                 )}
-                <Button variant="outline" size="sm" onClick={handleBulkZip} className="bg-background">
-                  <FolderArchive className="w-4 h-4 mr-1.5 text-blue-600" /> Zip
-                </Button>
+                {selectedArchiveCount > 1 && (
+                  <Button variant="outline" size="sm" onClick={handleBulkZip} className="bg-background">
+                    <FolderArchive className="w-4 h-4 mr-1.5 text-blue-600" /> Zip
+                  </Button>
+                )}
                 <Button
                   variant="outline" size="sm" onClick={handleBulkDelete}
                   className="text-destructive hover:bg-destructive/10 border-destructive/20 bg-background"

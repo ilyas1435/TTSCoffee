@@ -1,4 +1,4 @@
-# KitabSawt
+# TTS Coffee
 
 Convert Arabic and English text into audio with Edge TTS. Set MP3 quality, follow conversion progress, and download completed audio files or ZIPs.
 

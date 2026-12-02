@@ -340,7 +340,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
 
   const language = String(options.language ?? "ar");
   const cleanedText = cleanText(rawText, {
-    removeTashkeel: Boolean(options.removeTashkeel !== false),
+    removeTashkeel: options.removeTashkeel === true,
     normalizeArabic: Boolean(options.normalizeArabic !== false),
     language,
   });

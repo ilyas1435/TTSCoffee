@@ -45,8 +45,18 @@ function maskedAccessKey(value: string): string {
 
 router.get("/", async (_req: Request, res: Response) => {
   try {
-    const row = await store.getSettings();
     const archive = await readArchiveCredentials();
+    let row = await store.getSettings();
+    let conversionOptions = row?.conversionOptions ?? {};
+    if (row && conversionOptions.tashkeelPreferenceVersion !== 1) {
+      conversionOptions = {
+        ...conversionOptions,
+        removeTashkeel: false,
+        tashkeelPreferenceVersion: 1,
+      };
+      await store.upsertSettings({ conversionOptions });
+      row = await store.getSettings();
+    }
     const legacy = readSettings();
     if (!row) {
       res.json({
@@ -60,7 +70,7 @@ router.get("/", async (_req: Request, res: Response) => {
       return;
     }
     res.json({
-      conversionOptions: row.conversionOptions ?? {},
+      conversionOptions: row?.conversionOptions ?? conversionOptions,
       hasArchiveKeys: Boolean(archive.accessKey && archive.secretKey),
       archiveAccessKey: maskedAccessKey(archive.accessKey),
       archiveSecretKeySet: Boolean(archive.secretKey),

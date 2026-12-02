@@ -27,7 +27,7 @@ const DEFAULT_OPTIONS = {
   sampleRate: 22050,
   chunkMaxChars: 35000,
   enableFormatting: true,
-  removeTashkeel: true,
+  removeTashkeel: false,
   normalizeArabic: true,
   sampleOnly: false,
   pagesPerFile: 0,
@@ -54,6 +54,7 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isDragging, setIsDragging] = useState(false);
+  const [settingsReady, setSettingsReady] = useState(false);
 
   const [options, setOptions] = useState(DEFAULT_OPTIONS);
 
@@ -80,9 +81,13 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
           for (const k of allowed) { if (k in co) cleaned[k] = co[k]; }
           setOptions(prev => ({ ...prev, ...cleaned }));
         }
+        setSettingsReady(true);
         onSettingsLoaded?.();
       })
-      .catch(() => onSettingsLoaded?.());
+      .catch(() => {
+        setSettingsReady(true);
+        onSettingsLoaded?.();
+      });
   }, []);
 
   useEffect(() => {
@@ -98,25 +103,23 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
       const langVoices = voices.filter(v => v.locale?.startsWith(options.language));
       const pick = langVoices[0];
       if (pick) setOptions(prev => ({ ...prev, voice: pick.id }));
-      setOptions(prev => ({
-        ...prev,
-        removeTashkeel: options.language === "ar",
-        normalizeArabic: options.language === "ar",
-      }));
+      setOptions(prev => ({ ...prev, normalizeArabic: options.language === "ar" }));
     }
   }, [options.language]);
 
   useEffect(() => {
-    if (options.voice === VOICE_LOADING) return;
+    if (!settingsReady || options.voice === VOICE_LOADING) return;
     const t = setTimeout(() => {
       fetch("/api/settings", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ conversionOptions: options }),
+        body: JSON.stringify({
+          conversionOptions: { ...options, tashkeelPreferenceVersion: 1 },
+        }),
       }).catch(() => {});
     }, 800);
     return () => clearTimeout(t);
-  }, [options]);
+  }, [options, settingsReady]);
 
   const addFiles = (incoming: FileList | null) => {
     if (!incoming) return;
@@ -399,7 +402,10 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
                 {isArabic && (
                   <>
                     <div className="flex items-center justify-between">
-                      <Label htmlFor="tashkeel">Remove Tashkeel</Label>
+                      <div>
+                        <Label htmlFor="tashkeel">Remove Tashkeel</Label>
+                        <p className="text-xs text-muted-foreground">Off by default; Arabic diacritics are preserved.</p>
+                      </div>
                       <Switch id="tashkeel" checked={options.removeTashkeel} onCheckedChange={(c) => setOptions({ ...options, removeTashkeel: c })} />
                     </div>
                     <div className="flex items-center justify-between">

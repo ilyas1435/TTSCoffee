@@ -4,7 +4,7 @@ export function cleanText(
 ): string {
   let t = text;
 
-  if (opts.removeTashkeel || opts.language === "ar") {
+  if (opts.removeTashkeel) {
     t = t.replace(/[\u064B-\u065F\u0670]/g, "");
   }
 

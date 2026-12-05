@@ -3,6 +3,7 @@ import multer from "multer";
 import { v4 as uuidv4 } from "uuid";
 import { store, type Job } from "@workspace/json-store";
 import { startJob, cancelJob, forgetCancelledJob, UPLOADS_DIR, getQueueStatus } from "../../lib/jobRunner";
+import { resolveTextTitle, resolveUploadTitle } from "../../lib/jobTitle";
 import * as path from "path";
 import * as fs from "fs";
 
@@ -35,11 +36,6 @@ router.get("/queue-status", async (_req: Request, res: Response) => {
   }
 });
 
-function autoTitle(text: string): string {
-  const clean = text.replace(/\s+/g, " ").trim();
-  return clean.slice(0, 20) + (clean.length > 20 ? "..." : "");
-}
-
 router.post("/", async (req: Request, res: Response) => {
   try {
     const { title, text, options } = req.body;
@@ -48,7 +44,7 @@ router.post("/", async (req: Request, res: Response) => {
       return;
     }
     const id = uuidv4();
-    const jobTitle = (title && title.trim()) ? title.trim() : autoTitle(text);
+    const jobTitle = resolveTextTitle(title, text);
     const job = await store.createJob({
         id,
         title: jobTitle,
@@ -86,15 +82,6 @@ router.post("/upload", upload.array("files", 100), async (req: Request, res: Res
     }
     const requestedTitle = typeof req.body.title === "string" ? req.body.title.trim() : "";
 
-    function decodeFilename(str: string): string {
-      try {
-        const buf = Buffer.from(str, "latin1");
-        const utf8 = buf.toString("utf8");
-        if (utf8 !== str && /[\u0600-\u06FF]/.test(utf8)) return utf8;
-      } catch { /* ignore */ }
-      return str;
-    }
-
     const createdJobs: ReturnType<typeof serializeJob>[] = [];
     const failedFiles: { name: string; reason: string }[] = [];
 
@@ -122,10 +109,7 @@ router.post("/upload", upload.array("files", 100), async (req: Request, res: Res
       }
 
       const id = uuidv4();
-      const decodedName = decodeFilename(file.originalname);
-      const lastDot = decodedName.lastIndexOf(".");
-      const fileTitle = lastDot > 0 ? decodedName.slice(0, lastDot) : decodedName;
-      const title = requestedTitle || fileTitle;
+      const title = resolveUploadTitle(requestedTitle, file.originalname);
       const job = await store.createJob({
           id,
           title,

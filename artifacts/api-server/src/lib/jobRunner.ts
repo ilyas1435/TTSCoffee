@@ -7,6 +7,8 @@ import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { logger } from "./logger";
 import { cleanText } from "./textCleaner";
+import { Semaphore, runBoundedWorkers } from "./boundedWork";
+import { prependTitleToSpeech } from "./jobTitle";
 
 const execFileAsync = promisify(execFile);
 
@@ -16,8 +18,11 @@ export const OUTPUT_DIR = path.join(process.cwd(), "data", "output");
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 
-/** Maximum concurrent edge_tts processes */
-const TTS_CONCURRENCY = 12;
+/** Maximum concurrent Edge TTS processes across all active jobs. */
+const TTS_CONCURRENCY = 4;
+/** Limit the number of queued sub-chunk workers created by a single job. */
+const TTS_WORKERS_PER_JOB = 4;
+const globalTtsSemaphore = new Semaphore(TTS_CONCURRENCY);
 /** Maximum chars per individual edge_tts call (internal limit) */
 const TTS_MAX_CHARS = 4000;
 /** Maximum audio duration per output MP3 (3 hours) */
@@ -65,24 +70,6 @@ function labelForPipelineStage(stage: PipelineStage): string {
     case "zipping": return "Creating ZIP archive...";
     case "cleaning": return "Removing separate audio files...";
     case "done": return "Done";
-  }
-}
-
-// ── Simple semaphore for bounded parallelism ─────────────────────────────────────────────────────────────
-class Semaphore {
-  private permits: number;
-  private waiters: Array<() => void> = [];
-  constructor(n: number) { this.permits = n; }
-  acquire(): Promise<void> {
-    return new Promise(res => {
-      if (this.permits > 0) { this.permits--; res(); }
-      else this.waiters.push(res);
-    });
-  }
-  release(): void {
-    const next = this.waiters.shift();
-    if (next) next();
-    else this.permits++;
   }
 }
 
@@ -291,6 +278,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
     ...(pipelineStage === "extracting" ? { progress: 0 } : {}),
   });
 
+  let stageStartedAt = Date.now();
   const advanceToStage = async (
     nextStage: PipelineStage,
     status: string,
@@ -298,6 +286,14 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
     progress?: number,
   ) => {
     if (PIPELINE_STAGE_ORDER.indexOf(nextStage) < PIPELINE_STAGE_ORDER.indexOf(pipelineStage)) return;
+    if (nextStage !== pipelineStage) {
+      logger.info({
+        jobId,
+        stage: pipelineStage,
+        durationMs: Date.now() - stageStartedAt,
+      }, "Job pipeline stage completed");
+      stageStartedAt = Date.now();
+    }
     pipelineStage = nextStage;
     await updateJob(jobId, {
       status,
@@ -329,11 +325,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
     return;
   }
 
-  if (options.speakTitle === true && job.title.trim()) {
-    const spokenTitle = job.title.trim();
-    const punctuation = /[.!?؟…]$/.test(spokenTitle) ? "" : ".";
-    rawText = `${spokenTitle}${punctuation} ${rawText}`;
-  }
+  rawText = prependTitleToSpeech(rawText, job.title, options.speakTitle === true);
 
   // ── 2. CLEAN TEXT ─────────────────────────────────────────────────────────────────────
   await advanceToStage("formatting", "formatting", "Cleaning text...", 5);
@@ -387,8 +379,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
   );
   await updateJob(jobId, { totalPages: totalSubChunks });
 
-  // ── 4. TTS — FULLY PARALLEL (bounded semaphore) ─────────────────────────────────
-  const sem = new Semaphore(TTS_CONCURRENCY);
+  // ── 4. TTS — bounded workers with a process-wide concurrency limit ───────────────
   const voice = String(options.voice ?? "ar-SA-HamedNeural");
   const speedRate = Number(options.speedRate ?? 1.0);
   const rawPitch = String(options.pitch ?? "+0Hz");
@@ -396,72 +387,94 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
 
   const jobStartTime = Date.now();
   let completedCount = 0;
+  let ttsAttempts = 0;
+  let ttsRetries = 0;
 
   const failedChunks: SubChunk[] = [];
 
-  await Promise.allSettled(
-    allSubChunks.map(async (sc) => {
-      await sem.acquire();
-      try {
+  const updateTtsProgress = () => {
+    if (completedCount % 4 !== 0 && completedCount !== totalSubChunks) return;
+    const elapsed = Math.max(0.1, (Date.now() - jobStartTime) / 1000);
+    const rate = completedCount / elapsed;
+    const remaining = totalSubChunks - completedCount;
+    const eta = rate > 0 && remaining > 0 ? Math.round(remaining / rate) : 0;
+    const pct = 10 + Math.round((completedCount / totalSubChunks) * 80);
+    updateJob(jobId, {
+      processedPages: completedCount,
+      progress: pct,
+      resumeOffset: completedCount,
+      estimatedSecondsLeft: eta,
+      currentOperation: `Converting ${completedCount} / ${totalSubChunks}...`,
+    }).catch(() => {});
+  };
+
+  const processSubChunk = async (sc: SubChunk) => {
+    if (signal.aborted) return;
+
+    const doneMarker = `${sc.tmpFile}.done`;
+    let alreadyDone = completedSegments.has(sc.segIdx) ||
+      (fs.existsSync(doneMarker) && fs.existsSync(sc.tmpFile) && fs.statSync(sc.tmpFile).size > 0);
+
+    if (!alreadyDone && fs.existsSync(sc.tmpFile)) {
+      alreadyDone = await isUsableMp3(sc.tmpFile);
+      if (alreadyDone) fs.writeFileSync(doneMarker, "ok");
+      else fs.unlinkSync(sc.tmpFile);
+    }
+
+    if (!alreadyDone) {
+      let attempts = 0;
+      const maxAttempts = 3;
+      while (attempts < maxAttempts && !signal.aborted) {
+        const acquired = await globalTtsSemaphore.acquire(signal);
+        if (!acquired) return;
+        if (signal.aborted) {
+          globalTtsSemaphore.release();
+          return;
+        }
+
+        let written = false;
+        let attemptError: unknown;
+        ttsAttempts++;
+        try {
+          written = await writeTTSChunk(sc, voice, speedRate, pitch, signal);
+          if (!written && !signal.aborted) attemptError = new Error("TTS returned an empty audio chunk");
+        } catch (error) {
+          attemptError = error;
+        } finally {
+          globalTtsSemaphore.release();
+        }
+
         if (signal.aborted) return;
+        if (written) break;
 
-        const doneMarker = `${sc.tmpFile}.done`;
-        let alreadyDone = completedSegments.has(sc.segIdx) ||
-          (fs.existsSync(doneMarker) && fs.existsSync(sc.tmpFile) && fs.statSync(sc.tmpFile).size > 0);
-
-        if (!alreadyDone && fs.existsSync(sc.tmpFile)) {
-          alreadyDone = await isUsableMp3(sc.tmpFile);
-          if (alreadyDone) fs.writeFileSync(doneMarker, "ok");
-          else fs.unlinkSync(sc.tmpFile);
+        attempts++;
+        const error = attemptError ?? new Error("TTS returned an empty audio chunk");
+        const message = error instanceof Error ? error.message : String(error);
+        if (attempts >= maxAttempts) {
+          failedChunks.push(sc);
+          logger.warn({ jobId, segIdx: sc.segIdx, subIdx: sc.subIdx, err: error }, "TTS sub-chunk failed permanently");
+          await logActivity("warn", "tts", `TTS chunk ${sc.segIdx}-${sc.subIdx} failed after ${maxAttempts} retries`, message.substring(0, 200), jobId);
+        } else {
+          ttsRetries++;
+          await new Promise(resolve => setTimeout(resolve, attempts * 1000));
         }
-
-        if (!alreadyDone) {
-        let attempts = 0;
-        const maxAttempts = 3;
-        while (attempts < maxAttempts) {
-          try {
-            const written = await writeTTSChunk(sc, voice, speedRate, pitch, signal);
-            if (signal.aborted) return;
-            if (!written) throw new Error("TTS returned an empty audio chunk");
-            break; // success
-          } catch (e) {
-            if (signal.aborted) return;
-            attempts++;
-            const msg = e instanceof Error ? e.message : String(e);
-            if (attempts >= maxAttempts) {
-              failedChunks.push(sc);
-              logger.warn({ jobId, segIdx: sc.segIdx, subIdx: sc.subIdx, err: e }, "TTS sub-chunk failed permanently");
-              await logActivity("warn", "tts", `TTS chunk ${sc.segIdx}-${sc.subIdx} failed after ${maxAttempts} retries`, msg.substring(0, 200), jobId);
-            } else {
-              // Exponential backoff: 1s, 2s
-              await new Promise(r => setTimeout(r, attempts * 1000));
-            }
-          }
-        }
-        }
-      } finally {
-        sem.release();
       }
-      if (signal.aborted) return;
-      completedCount++;
-      if (completedCount % 4 === 0 || completedCount === totalSubChunks) {
-        const elapsed = Math.max(0.1, (Date.now() - jobStartTime) / 1000);
-        const rate = completedCount / elapsed;
-        const remaining = totalSubChunks - completedCount;
-        const eta = rate > 0 && remaining > 0 ? Math.round(remaining / rate) : 0;
-        const pct = 10 + Math.round((completedCount / totalSubChunks) * 80);
-        updateJob(jobId, {
-          processedPages: completedCount,
-          progress: pct,
-          resumeOffset: completedCount,
-          estimatedSecondsLeft: eta,
-          currentOperation: `Converting ${completedCount} / ${totalSubChunks}...`,
-        }).catch(() => {});
-      }
-    })
+    }
+
+    if (signal.aborted) return;
+    completedCount++;
+    updateTtsProgress();
+  };
+
+  const workerErrors = await runBoundedWorkers(
+    allSubChunks,
+    TTS_WORKERS_PER_JOB,
+    processSubChunk,
+    () => signal.aborted,
   );
-
-  if (signal.aborted) return;
+  if (workerErrors.length > 0) {
+    logger.warn({ jobId, workerErrorCount: workerErrors.length }, "TTS worker tasks failed unexpectedly");
+  }
 
   // ── Retry failed chunks one more time sequentially (gentler on the service) ──
   if (failedChunks.length > 0) {
@@ -472,13 +485,24 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
     const rescued: SubChunk[] = [];
     for (const sc of failedChunks) {
       if (signal.aborted) break;
+      const acquired = await globalTtsSemaphore.acquire(signal);
+      if (!acquired) break;
+      if (signal.aborted) {
+        globalTtsSemaphore.release();
+        break;
+      }
+      ttsAttempts++;
+      ttsRetries++;
       try {
         if (await writeTTSChunk(sc, voice, speedRate, pitch, signal)) rescued.push(sc);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         logger.warn({ jobId, segIdx: sc.segIdx, subIdx: sc.subIdx }, "Rescue retry failed");
         await logActivity("warn", "tts", `Chunk ${sc.segIdx}-${sc.subIdx} permanently lost`, msg.substring(0, 200), jobId);
+      } finally {
+        globalTtsSemaphore.release();
       }
+      if (signal.aborted) break;
       // Small delay between rescue attempts
       await new Promise(r => setTimeout(r, 500));
     }
@@ -486,6 +510,19 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
       await logActivity("info", "tts", `Rescued ${rescued.length} / ${failedChunks.length} chunks`, "Sequential retry succeeded", jobId);
     }
   }
+
+  logger.info({
+    jobId,
+    inputChars: sourceText.length,
+    totalSubChunks,
+    processedSubChunks: completedCount,
+    attempts: ttsAttempts,
+    retries: ttsRetries,
+    durationMs: Date.now() - jobStartTime,
+    concurrencyLimit: TTS_CONCURRENCY,
+    aborted: signal.aborted,
+  }, "TTS stage completed");
+  if (signal.aborted) return;
 
   // ── 5. MERGE SUB-CHUNKS PER SEGMENT ───────────────────────────────────────────────
   await advanceToStage("merging_segments", "packaging", "Merging completed segments...", 93);
@@ -516,11 +553,25 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
 
     if (subFiles.length === 0) continue;
     try { fs.unlinkSync(segFile); } catch { /* does not exist */ }
-    await mergeMp3s(subFiles, segFile, { fastCopy: true, bitrate, channels, encodingMode, sampleRate }, signal);
+    let segmentUsable = false;
+    if (subFiles.length === 1) {
+      const doneMarker = `${subFiles[0]}.done`;
+      const markerConfirmsValidChunk = fs.existsSync(doneMarker) &&
+        fs.existsSync(subFiles[0]) && fs.statSync(subFiles[0]).size > 0;
+      segmentUsable = markerConfirmsValidChunk || await isUsableMp3(subFiles[0]);
+      if (segmentUsable) {
+        if (!markerConfirmsValidChunk) fs.writeFileSync(doneMarker, "ok");
+        fs.renameSync(subFiles[0], segFile);
+        try { fs.unlinkSync(doneMarker); } catch { /* marker may not exist */ }
+      }
+    }
+    if (!segmentUsable) {
+      await mergeMp3s(subFiles, segFile, { fastCopy: true, bitrate, channels, encodingMode, sampleRate }, signal);
+    }
 
     segmentMp3s.push(segFile);
 
-    if (!(await isUsableMp3(segFile))) {
+    if (!segmentUsable && !(await isUsableMp3(segFile))) {
       throw new Error(`Segment merge ${s + 1} did not produce valid audio`);
     }
 
@@ -673,6 +724,7 @@ async function isUsableZip(filePath: string): Promise<boolean> {
 
 async function createJobZipAndCleanup(jobId: string, title: string, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return;
+  const zipStartedAt = Date.now();
 
   const job = await store.getJob(jobId);
   if (!job) throw new Error("Cannot create job ZIP: job record is missing");
@@ -734,6 +786,7 @@ async function createJobZipAndCleanup(jobId: string, title: string, signal: Abor
   }
 
   if (!zipValid) throw new Error("Job ZIP is missing or invalid");
+  logger.info({ jobId, stage: "zipping", durationMs: Date.now() - zipStartedAt }, "Job pipeline stage completed");
   const zipStats = fs.statSync(zipPath);
   const zipName = `${makeSafeTitle(title)}.zip`;
 
@@ -866,6 +919,8 @@ async function completeJobWithOutput(
 ): Promise<void> {
   const job = await store.getJob(jobId);
   if (!job) throw new Error("Cannot finish job: job record is missing");
+  const stage = job.pipelineStage || "cleaning";
+  const stageStartedAt = job.updatedAt instanceof Date ? job.updatedAt.getTime() : Date.now();
 
   cleanupJobTemporaryFiles(jobId);
   const uploadedSourceRemoved = removeUploadedSourceFile(job);
@@ -884,6 +939,11 @@ async function completeJobWithOutput(
       ? { sourceFilePath: null }
       : {}),
   });
+  logger.info({
+    jobId,
+    stage,
+    durationMs: Math.max(0, Date.now() - stageStartedAt),
+  }, "Job pipeline stage completed");
 }
 
 function removeOutputFile(filePath: string, jobId: string): void {

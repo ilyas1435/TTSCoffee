@@ -54,8 +54,40 @@ async function seedJob(count, pipelineStage = "cleaning", status = "packaging") 
   return jobId;
 }
 
+async function seedInterruptedChunkJob() {
+  const jobId = randomUUID();
+  const chunkPath = path.join(uploads, `${jobId}_s0_c0.mp3`);
+  await fs.writeFile(chunkPath, fixtureBytes);
+  await fs.writeFile(`${chunkPath}.done`, "ok");
+  state.jobs.push({
+    id: jobId,
+    title: "Checkpoint recovery",
+    options: {
+      voice: "ar-SA-HamedNeural", language: "ar", speedRate: 1, pitch: "+0Hz",
+      bitrate: "24k", channels: "mono", encodingMode: "abr", sampleRate: 22050,
+      removeTashkeel: false, speakTitle: false,
+    },
+    status: "converting",
+    pipelineStage: "converting",
+    outputFileIds: [],
+    progress: 55,
+    createdAt: now,
+    updatedAt: now,
+    sourceType: "text",
+    sourceFilePath: null,
+    sourceFileName: null,
+    sourceText: "اختبار استئناف English",
+    sourceUrl: null,
+    resumeOffset: 0,
+    totalPages: 1,
+    processedPages: 0,
+  });
+  return jobId;
+}
+
 const singleId = await seedJob(1);
 const multipleId = await seedJob(2, "zipping");
+const checkpointId = await seedInterruptedChunkJob();
 const cancelId = await seedJob(1, "converting", "failed");
 const deleteId = await seedJob(1, "converting", "failed");
 await fs.writeFile(statePath, JSON.stringify(state));
@@ -101,19 +133,23 @@ try {
   await waitFor(() => fetch(`${base}/healthz`).then(response => response.ok, () => false));
   await waitFor(async () => {
     const current = await readState();
-    return [singleId, multipleId].every(id => current.jobs.find(job => job.id === id)?.status === "done");
+    return [singleId, multipleId, checkpointId]
+      .every(id => current.jobs.find(job => job.id === id)?.status === "done");
   });
   const finished = await readState();
   const single = finished.audioFiles.find(file => file.jobId === singleId);
   const multiple = finished.audioFiles.find(file => file.jobId === multipleId);
+  const checkpoint = finished.audioFiles.find(file => file.jobId === checkpointId);
   assert.equal(single.type, "mp3");
   assert.equal(multiple.type, "zip");
+  assert.equal(checkpoint.type, "mp3");
   execFileSync("python3", ["-c",
     "import sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); assert len(z.namelist())==2 and z.testzip() is None",
     multiple.filePath,
   ]);
   await assertClean(singleId, 1);
   await assertClean(multipleId, 1);
+  await assertClean(checkpointId, 1);
   assert.equal((await fetch(`${base}/files/zip`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ ids: [single.id], name: "unnecessary" }),
@@ -125,9 +161,10 @@ try {
   assert.equal((await fetch(`${base}/files/${single.id}`, { method: "DELETE" })).status, 204);
   assert.equal(await exists(single.filePath), false);
   assert.equal((await fetch(`${base}/files/${multiple.id}`, { method: "DELETE" })).status, 204);
+  assert.equal((await fetch(`${base}/files/${checkpoint.id}`, { method: "DELETE" })).status, 204);
   assert.deepEqual(await fs.readdir(outputs), []);
   assert.deepEqual(await fs.readdir(uploads), []);
-  console.log("PASS: resumed single MP3, verified multi-part ZIP, cancellation, job deletion, output deletion, and zero leftover files.");
+  console.log("PASS: recovered an interrupted TTS chunk, resumed MP3 and ZIP packaging, and verified cancellation/deletion cleanup.");
 } finally {
   server.kill("SIGTERM");
   if (server.exitCode === null) await once(server, "exit");

@@ -14,7 +14,7 @@ certifi==2026.11.20
     # via edge-tts
 ebooklib==0.21
     # via repl-nix-workspace
-edge-tts==7.3.1
+edge-tts==7.4.2
     # via repl-nix-workspace
 frozenlist==1.8.0
     # via

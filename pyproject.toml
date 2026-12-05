@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Add your description here"
 requires-python = ">=3.11"
 dependencies = [
-    "edge-tts==7.3.1",
+    "edge-tts==7.4.2",
     "EbookLib>=0.18",
     "beautifulsoup4>=4.12",
     "pypdf>=5",

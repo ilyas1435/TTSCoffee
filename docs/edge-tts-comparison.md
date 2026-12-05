@@ -61,11 +61,16 @@ and tashkeel-preservation tests passed, and both release versions returned the
 same voice list. This establishes basic compatibility, but not recovery behavior
 under an interrupted connection.
 
-**Recommendation: keep 7.3.1 pinned for now.** The compatibility smoke tests
-passed, but the noisy benchmark does not establish a speed gain, and it does not
-exercise 7.4.1's new failure handling. Reconsider 7.4.2 after the separate
-interrupted-conversion recovery test passes; there is no voice-list change to
-justify an immediate switch.
+On 2026-12-06, the app was tested again on 7.4.2: all six synthetic jobs (Arabic
+and English, small/medium/large) completed with one app-level attempt and zero
+retries. A same-text, same-voice blind listening pair was generated; the user
+preferred sample B, which was 7.4.2. This is a useful preference signal, not
+proof of a general quality gain; the live Microsoft service can vary independently.
+
+**Recommendation: pin 7.4.2.** It passed the app's Arabic/English workflow and
+tashkeel tests, its 7.4.1 release adds safer handling for interrupted WebSocket
+audio, and the user preferred its blind sample. The timing comparison remains
+too noisy to claim a dependable speed improvement; no new voices were found.
 
 ## Sources
 

@@ -41,6 +41,10 @@ try {
     "البحث التقني. محتوى الملف",
   );
   assert.equal(
+    titles.prependTitleToSpeech("البحث التقني\nباقي النص", "البحث التقني", true),
+    "البحث التقني\nباقي النص",
+  );
+  assert.equal(
     titles.prependTitleToSpeech("محتوى الملف", "العنوان؟", true),
     "العنوان؟ محتوى الملف",
   );

@@ -27,6 +27,14 @@ export function resolveTextTitle(requestedTitle: unknown, text: string): string 
 export function prependTitleToSpeech(text: string, title: unknown, enabled: boolean): string {
   const spokenTitle = typeof title === "string" ? title.trim() : "";
   if (!enabled || !spokenTitle) return text;
+  const bodyStart = text.trimStart();
+  const nextCharacter = bodyStart[spokenTitle.length];
+  if (
+    bodyStart.startsWith(spokenTitle) &&
+    (nextCharacter === undefined || /[\s.!?؟…,:;—–-]/u.test(nextCharacter))
+  ) {
+    return text;
+  }
 
   const punctuation = /[.!?؟…]$/.test(spokenTitle) ? "" : ".";
   return `${spokenTitle}${punctuation} ${text}`;

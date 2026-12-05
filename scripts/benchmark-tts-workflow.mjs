@@ -1,7 +1,7 @@
 // Run after: pnpm --filter @workspace/api-server run build
 // Sends only synthetic text to Edge TTS and deletes all temporary outputs.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import net from "node:net";
@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), "ttscf-tts-benchmark-"));
+const edgeTtsVersion = execFileSync("python3", ["-m", "edge_tts", "--version"], { encoding: "utf8" }).trim();
 const statePath = path.join(temporaryRoot, "data", "app-state.json");
 await fs.mkdir(path.dirname(statePath), { recursive: true });
 await fs.writeFile(statePath, JSON.stringify({
@@ -33,9 +34,11 @@ server.stdout.on("data", data => { logs += data; });
 server.stderr.on("data", data => { logs += data; });
 const base = `http://127.0.0.1:${port}/api`;
 
-function syntheticText(size) {
-  const sample = "هذا نص اصطناعي لقياس سرعة تحويل العربية دون استخدام محتوى المستخدم. ";
-  return sample.repeat(Math.ceil(size / sample.length)).slice(0, size);
+function syntheticText(language, minimumChars) {
+  const sample = language === "ar"
+    ? "هَذَا نَصٌّ اِصْطِنَاعِيٌّ لِقِيَاسِ سُرْعَةِ التَّحْوِيلِ، وَيَحْفَظُ التَّشْكِيلَ كَمَا هُوَ. "
+    : "This is synthetic benchmark text used to measure speech conversion speed and retry reliability without user content. ";
+  return sample.repeat(Math.ceil(minimumChars / sample.length));
 }
 
 async function readState() {
@@ -54,23 +57,31 @@ try {
   }
   assert.equal(ready, true, `isolated API did not start:\n${logs}`);
 
-  const samples = [
-    { name: "small", chars: 120 },
-    { name: "medium", chars: 1500 },
-    { name: "large", chars: 3500 },
-  ];
+  const samples = ["ar", "en"].flatMap(language =>
+    [
+      { name: "small", minimumChars: 120 },
+      { name: "medium", minimumChars: 1500 },
+      { name: "large", minimumChars: 3500 },
+    ].map(sample => ({ ...sample, language })),
+  );
   const jobs = [];
   for (const sample of samples) {
     const startedAt = Date.now();
+    const text = syntheticText(sample.language, sample.minimumChars);
+    const voice = sample.language === "ar" ? "ar-SA-HamedNeural" : "en-US-GuyNeural";
+    const tashkeelMarksInInput = (text.match(/[\u064B-\u065F\u0670]/g) ?? []).length;
+    if (sample.language === "ar") {
+      assert.ok(tashkeelMarksInInput > 0, "Arabic benchmark input must contain tashkeel");
+    }
     const response = await fetch(`${base}/jobs`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         title: `Synthetic benchmark ${sample.name}`,
-        text: syntheticText(sample.chars),
+        text,
         options: {
-          voice: "ar-SA-HamedNeural",
-          language: "ar",
+          voice,
+          language: sample.language,
           speedRate: 1,
           pitch: "+0Hz",
           bitrate: "24k",
@@ -86,7 +97,14 @@ try {
     if (response.status !== 201) {
       throw new Error(`Job creation returned HTTP ${response.status}: ${await response.text()}`);
     }
-    jobs.push({ ...sample, id: (await response.json()).id, startedAt });
+    jobs.push({
+      ...sample,
+      chars: text.length,
+      tashkeelMarksInInput,
+      voice,
+      id: (await response.json()).id,
+      startedAt,
+    });
   }
 
   const deadline = Date.now() + 240000;
@@ -104,15 +122,6 @@ try {
     await new Promise(resolve => setTimeout(resolve, 500));
   }
   finalState = await readState();
-  const jobResults = jobs.map(sample => {
-    const job = finalState.jobs.find(item => item.id === sample.id);
-    return {
-      size: sample.name,
-      chars: sample.chars,
-      status: job?.status ?? "missing",
-      totalSeconds: Math.round(((completionTimes.get(sample.id) ?? Date.now()) - sample.startedAt) / 1000),
-    };
-  });
   const parsedLogs = logs.split(/\r?\n/).flatMap(line => {
     try { return [JSON.parse(line)]; } catch { return []; }
   });
@@ -121,7 +130,23 @@ try {
   ).map(({ jobId, stage, inputChars, totalSubChunks, attempts, retries, durationMs, concurrencyLimit }) => ({
     jobId, stage, inputChars, totalSubChunks, attempts, retries, durationMs, concurrencyLimit,
   }));
-  console.log(JSON.stringify({ jobs: jobResults, metrics }, null, 2));
+  const jobResults = jobs.map(sample => {
+    const job = finalState.jobs.find(item => item.id === sample.id);
+    const ttsMetric = metrics.find(row => row.jobId === sample.id && Number.isFinite(row.attempts));
+    return {
+      size: sample.name,
+      language: sample.language,
+      voice: sample.voice,
+      chars: sample.chars,
+      tashkeelMarksInInput: sample.tashkeelMarksInInput,
+      status: job?.status ?? "missing",
+      totalSeconds: Math.round(((completionTimes.get(sample.id) ?? Date.now()) - sample.startedAt) / 1000),
+      attempts: ttsMetric?.attempts ?? null,
+      retries: ttsMetric?.retries ?? null,
+      ttsDurationMs: ttsMetric?.durationMs ?? null,
+    };
+  });
+  console.log(JSON.stringify({ edgeTtsVersion, jobs: jobResults, metrics }, null, 2));
   assert.ok(jobResults.every(job => job.status === "done"), "all synthetic benchmark jobs should complete");
 } finally {
   server.kill("SIGTERM");

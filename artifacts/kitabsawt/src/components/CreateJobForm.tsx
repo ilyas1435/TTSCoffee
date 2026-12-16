@@ -395,7 +395,10 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
                 </div>
 
                 <div className="flex items-center justify-between">
-                  <Label htmlFor="fmt">Clean Text</Label>
+                  <div>
+                    <Label htmlFor="fmt">Clean Text</Label>
+                    <p className="text-xs text-muted-foreground">Replace newlines with spaces (avoids TTS pauses at line breaks)</p>
+                  </div>
                   <Switch id="fmt" checked={options.enableFormatting} onCheckedChange={(c) => setOptions({ ...options, enableFormatting: c })} />
                 </div>
 

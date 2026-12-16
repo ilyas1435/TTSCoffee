@@ -335,6 +335,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
     removeTashkeel: options.removeTashkeel === true,
     normalizeArabic: Boolean(options.normalizeArabic !== false),
     language,
+    replaceNewlinesWithSpace: options.enableFormatting === true,
   });
 
   if (signal.aborted) return;

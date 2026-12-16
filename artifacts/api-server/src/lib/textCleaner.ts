@@ -1,8 +1,21 @@
 export function cleanText(
   text: string,
-  opts: { removeTashkeel: boolean; normalizeArabic: boolean; language: string },
+  opts: {
+    removeTashkeel: boolean;
+    normalizeArabic: boolean;
+    language: string;
+    /** When true, every newline (LF / CR / CRLF) is replaced with a space
+     *  so TTS engines do not pause at line breaks. */
+    replaceNewlinesWithSpace?: boolean;
+  },
 ): string {
   let t = text;
+
+  if (opts.replaceNewlinesWithSpace) {
+    // Replace every newline (CRLF, CR, LF) with a space so the TTS
+    // engine does not insert pauses at line breaks.
+    t = t.replace(/\r\n|\r|\n/g, " ");
+  }
 
   if (opts.removeTashkeel) {
     t = t.replace(/[\u064B-\u065F\u0670]/g, "");
@@ -21,6 +34,10 @@ export function cleanText(
       .replace(/([،؛؟]){2,}/g, "$1")
       .replace(/\s+([،؛؟])/g, "$1")
       .replace(/([،؛؟])\s*/g, "$1 ");
+  }
+
+  if (opts.replaceNewlinesWithSpace) {
+    return t.replace(/\s{2,}/g, " ").trim();
   }
 
   return t

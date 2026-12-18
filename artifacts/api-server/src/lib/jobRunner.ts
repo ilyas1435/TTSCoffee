@@ -19,14 +19,40 @@ fs.mkdirSync(UPLOADS_DIR, { recursive: true });
 fs.mkdirSync(OUTPUT_DIR, { recursive: true });
 
 /** Maximum concurrent Edge TTS processes across all active jobs. */
-const TTS_CONCURRENCY = 4;
+export const DEFAULT_TTS_CONCURRENCY = 6;
 /** Limit the number of queued sub-chunk workers created by a single job. */
-const TTS_WORKERS_PER_JOB = 4;
-const globalTtsSemaphore = new Semaphore(TTS_CONCURRENCY);
+export const DEFAULT_TTS_WORKERS_PER_JOB = 6;
 /** Maximum chars per individual edge_tts call (internal limit) */
-const TTS_MAX_CHARS = 4000;
+export const DEFAULT_TTS_MAX_CHARS = 6000;
 /** Maximum audio duration per output MP3 (3 hours) */
 const MAX_PART_SECONDS = 3 * 3600;
+
+/** Performance tuning, read from settings and applied to each new job. */
+let ttsConcurrency = DEFAULT_TTS_CONCURRENCY;
+let ttsWorkersPerJob = DEFAULT_TTS_WORKERS_PER_JOB;
+let ttsMaxChars = DEFAULT_TTS_MAX_CHARS;
+const globalTtsSemaphore = new Semaphore(ttsConcurrency);
+
+/** Re-read performance settings from the persisted app settings. */
+export async function refreshPerformanceSettings(): Promise<void> {
+  try {
+    const settings = await store.getSettings();
+    const options = settings?.conversionOptions ?? {};
+    const concurrency = Number(options.ttsConcurrency ?? DEFAULT_TTS_CONCURRENCY);
+    const workers = Number(options.ttsWorkersPerJob ?? DEFAULT_TTS_WORKERS_PER_JOB);
+    const maxChars = Number(options.ttsMaxChars ?? DEFAULT_TTS_MAX_CHARS);
+    if (!Number.isFinite(concurrency) || concurrency < 1) throw new Error("invalid ttsConcurrency");
+    if (!Number.isFinite(workers) || workers < 1) throw new Error("invalid ttsWorkersPerJob");
+    if (!Number.isFinite(maxChars) || maxChars < 100) throw new Error("invalid ttsMaxChars");
+    ttsConcurrency = concurrency;
+    ttsWorkersPerJob = workers;
+    ttsMaxChars = maxChars;
+    globalTtsSemaphore.setConcurrency(ttsConcurrency);
+    logger.info({ ttsConcurrency, ttsWorkersPerJob, ttsMaxChars }, "Performance settings loaded");
+  } catch (err) {
+    logger.warn({ err }, "Failed to read performance settings; using defaults");
+  }
+}
 
 type PipelineStage =
   | "extracting"
@@ -155,6 +181,7 @@ async function runJob(jobId: string) {
   if (cancellationRequested.has(jobId)) controller.abort();
   try {
     await logActivity("info", "job", "Pipeline started", `title=${job.title} type=${job.sourceType}`, jobId);
+    await refreshPerformanceSettings();
     await runJobPipeline(job, controller.signal);
     if (controller.signal.aborted) {
       await updateJob(jobId, { status: "cancelled" });
@@ -356,7 +383,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
   type SubChunk = { segIdx: number; subIdx: number; text: string; tmpFile: string };
   const allSubChunks: SubChunk[] = [];
   for (let s = 0; s < segments.length; s++) {
-    const subs = splitTextIntoChunks(segments[s], TTS_MAX_CHARS);
+    const subs = splitTextIntoChunks(segments[s], ttsMaxChars);
     for (let sc = 0; sc < subs.length; sc++) {
       allSubChunks.push({
         segIdx: s, subIdx: sc, text: subs[sc],
@@ -469,7 +496,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
 
   const workerErrors = await runBoundedWorkers(
     allSubChunks,
-    TTS_WORKERS_PER_JOB,
+    ttsWorkersPerJob,
     processSubChunk,
     () => signal.aborted,
   );
@@ -520,7 +547,7 @@ async function runJobPipeline(job: Job, signal: AbortSignal) {
     attempts: ttsAttempts,
     retries: ttsRetries,
     durationMs: Date.now() - jobStartTime,
-    concurrencyLimit: TTS_CONCURRENCY,
+    concurrencyLimit: ttsConcurrency,
     aborted: signal.aborted,
   }, "TTS stage completed");
   if (signal.aborted) return;

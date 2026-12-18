@@ -87,7 +87,10 @@ router.post("/", async (req: Request, res: Response) => {
     const body = req.body ?? {};
 
     if (Object.prototype.hasOwnProperty.call(body, "conversionOptions")) {
-      const conversionOptions = body.conversionOptions ?? {};
+      const incoming = body.conversionOptions ?? {};
+      const current = await store.getSettings();
+      const existing = (current?.conversionOptions ?? {}) as Record<string, unknown>;
+      const conversionOptions = { ...existing, ...incoming };
       await store.upsertSettings({ conversionOptions });
     }
 

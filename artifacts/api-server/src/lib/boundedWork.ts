@@ -5,13 +5,25 @@ type SemaphoreWaiter = {
 
 export class Semaphore {
   private available: number;
+  private limit: number;
   private readonly waiters: SemaphoreWaiter[] = [];
 
-  constructor(private readonly limit: number) {
+  constructor(limit: number) {
     if (!Number.isSafeInteger(limit) || limit < 1) {
       throw new Error("Semaphore limit must be a positive integer");
     }
+    this.limit = limit;
     this.available = limit;
+  }
+
+  /** Adjust the concurrency limit at runtime, preserving currently-used permits. */
+  setConcurrency(limit: number): void {
+    if (!Number.isSafeInteger(limit) || limit < 1) {
+      throw new Error("Semaphore limit must be a positive integer");
+    }
+    const used = this.limit - this.available;
+    this.limit = limit;
+    this.available = Math.max(0, limit - used);
   }
 
   acquire(signal?: AbortSignal): Promise<boolean> {

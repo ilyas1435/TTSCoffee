@@ -42,7 +42,8 @@ run:
 	export PATH="$(CURDIR)/.venv/bin:$$PATH"; \
 	WEB_PORT="$(WEB_PORT)" ./ttscf url; \
 	PORT=$(API_PORT) $(PNPM) --filter @workspace/api-server run dev & API_PID=$$!; \
+	BASE_PATH=/ $(PNPM) --filter @workspace/kitabsawt run build; \
 	API_PROXY_TARGET="http://127.0.0.1:$(API_PORT)" PORT=$(WEB_PORT) BASE_PATH=/ \
-		$(PNPM) --filter @workspace/kitabsawt run dev & WEB_PID=$$!; \
+		$(PNPM) --filter @workspace/kitabsawt run serve & WEB_PID=$$!; \
 	trap 'kill $$API_PID $$WEB_PID 2>/dev/null || true' INT TERM EXIT; \
 	wait -n $$API_PID $$WEB_PID

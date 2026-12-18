@@ -12,6 +12,9 @@ if (Number.isNaN(port) || port <= 0) {
 
 const basePath = process.env.BASE_PATH ?? "/";
 const apiProxyTarget = process.env.API_PROXY_TARGET;
+const apiProxy = apiProxyTarget
+  ? { proxy: { "/api": { target: apiProxyTarget, changeOrigin: true } } }
+  : {};
 
 export default defineConfig({
   base: basePath,
@@ -39,9 +42,7 @@ export default defineConfig({
     watch: {
       ignored: ["**/data/**", "**/.ttscf/**", "**/*.log"],
     },
-    ...(apiProxyTarget
-      ? { proxy: { "/api": { target: apiProxyTarget, changeOrigin: true } } }
-      : {}),
+    ...apiProxy,
     fs: {
       strict: true,
     },
@@ -50,5 +51,6 @@ export default defineConfig({
     port,
     host: "0.0.0.0",
     allowedHosts: true,
+    ...apiProxy,
   },
 });

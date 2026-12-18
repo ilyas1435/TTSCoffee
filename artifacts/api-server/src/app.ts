@@ -15,13 +15,16 @@ function normalizeBasePath(value: string | undefined): string {
 }
 
 const basePath = normalizeBasePath(process.env["BASE_PATH"]);
+const extraBasePaths = [...new Set(["/tts/", basePath])].filter(
+  (prefix) => prefix !== "/",
+);
 const uiDistDir = process.env["UI_DIST_DIR"]
   ? path.resolve(process.env["UI_DIST_DIR"])
   : fileURLToPath(new URL("../../kitabsawt/dist/public", import.meta.url));
 const uiIndexPath = path.join(uiDistDir, "index.html");
 const uiAvailable = fs.existsSync(uiIndexPath);
 const apiPrefixes = new Set(["/api"]);
-if (basePath !== "/") apiPrefixes.add(`${basePath}api`);
+for (const prefix of extraBasePaths) apiPrefixes.add(`${prefix}api`);
 
 const app: Express = express();
 
@@ -49,12 +52,14 @@ app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
 app.use("/api", router);
-if (basePath !== "/") app.use(`${basePath}api`, router);
+for (const prefix of extraBasePaths) app.use(`${prefix}api`, router);
 
 if (uiAvailable) {
   const staticOptions = { index: false, maxAge: "1h" } as const;
   app.use(express.static(uiDistDir, staticOptions));
-  if (basePath !== "/") app.use(basePath, express.static(uiDistDir, staticOptions));
+  for (const prefix of extraBasePaths) {
+    app.use(prefix, express.static(uiDistDir, staticOptions));
+  }
 
   app.use((req, res, next) => {
     if (req.method !== "GET" && req.method !== "HEAD") {

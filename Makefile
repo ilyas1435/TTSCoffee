@@ -4,7 +4,7 @@ SHELL := /bin/bash
 PNPM ?= $(shell if command -v corepack >/dev/null 2>&1; then printf 'corepack pnpm'; elif command -v pnpm >/dev/null 2>&1; then printf 'pnpm'; else printf 'corepack pnpm'; fi)
 API_PORT ?= 8081
 WEB_PORT ?= 8080
-BASE_PATH ?= /
+BASE_PATH ?= /tts/
 APP_PACKAGES := --filter @workspace/api-server... --filter @workspace/kitabsawt...
 
 .PHONY: install update run

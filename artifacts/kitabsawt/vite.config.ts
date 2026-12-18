@@ -10,7 +10,7 @@ if (Number.isNaN(port) || port <= 0) {
   throw new Error(`Invalid PORT value: "${rawPort}"`);
 }
 
-const basePath = process.env.BASE_PATH ?? "/";
+const basePath = process.env.BASE_PATH ?? "/tts/";
 const apiProxyTarget = process.env.API_PROXY_TARGET;
 const apiProxy = apiProxyTarget
   ? { proxy: { "/api": { target: apiProxyTarget, changeOrigin: true } } }

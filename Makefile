@@ -4,6 +4,7 @@ SHELL := /bin/bash
 PNPM ?= $(shell if command -v corepack >/dev/null 2>&1; then printf 'corepack pnpm'; elif command -v pnpm >/dev/null 2>&1; then printf 'pnpm'; else printf 'corepack pnpm'; fi)
 API_PORT ?= 8081
 WEB_PORT ?= 8080
+BASE_PATH ?= /
 APP_PACKAGES := --filter @workspace/api-server... --filter @workspace/kitabsawt...
 
 .PHONY: install update run
@@ -41,9 +42,8 @@ run:
 	set +a; \
 	export PATH="$(CURDIR)/.venv/bin:$$PATH"; \
 	WEB_PORT="$(WEB_PORT)" ./ttscf url; \
-	PORT=$(API_PORT) $(PNPM) --filter @workspace/api-server run dev & API_PID=$$!; \
-	BASE_PATH=/ $(PNPM) --filter @workspace/kitabsawt run build; \
-	API_PROXY_TARGET="http://127.0.0.1:$(API_PORT)" PORT=$(WEB_PORT) BASE_PATH=/ \
-		$(PNPM) --filter @workspace/kitabsawt run serve & WEB_PID=$$!; \
-	trap 'kill $$API_PID $$WEB_PID 2>/dev/null || true' INT TERM EXIT; \
-	wait -n $$API_PID $$WEB_PID
+	BASE_PATH="$(BASE_PATH)" $(PNPM) --filter @workspace/kitabsawt run build; \
+	PORT=$(API_PORT) WEB_PORT=$(WEB_PORT) BASE_PATH="$(BASE_PATH)" \
+		$(PNPM) --filter @workspace/api-server run dev & API_PID=$$!; \
+	trap 'kill $$API_PID 2>/dev/null || true' INT TERM EXIT; \
+	wait -n $$API_PID

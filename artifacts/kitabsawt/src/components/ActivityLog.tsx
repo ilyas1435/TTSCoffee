@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { apiUrl } from "@/lib/api";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Terminal, ChevronDown, Trash2, AlertTriangle, Info, Loader2 } from "lucide-react";
 
@@ -22,7 +23,7 @@ export function ActivityLog() {
   const fetchLogs = useCallback(async (showLoading = false) => {
     if (showLoading) setLoading(true);
     try {
-      const res = await fetch("/api/logs?limit=50");
+      const res = await fetch(apiUrl("/api/logs?limit=50"));
       if (res.ok) {
         const nextLogs: LogEntry[] = await res.json();
         setLogs(current =>
@@ -41,7 +42,7 @@ export function ActivityLog() {
 
   const clearLogs = async () => {
     try {
-      await fetch("/api/logs", { method: "DELETE" });
+      await fetch(apiUrl("/api/logs"), { method: "DELETE" });
       setLogs([]);
     } catch {}
   };

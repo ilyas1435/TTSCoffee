@@ -13,6 +13,7 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { UploadCloud, FileText, Settings2, Play, ChevronDown, X, File } from "lucide-react";
 import { useToast } from "@/hooks/use-toast";
 import { useQueryClient } from "@tanstack/react-query";
+import { apiUrl } from "@/lib/api";
 
 const VOICE_LOADING = "__loading__";
 
@@ -71,7 +72,7 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
   }, [queueIsBusy, refetchQueue]);
 
   useEffect(() => {
-    fetch("/api/settings")
+    fetch(apiUrl("/api/settings"))
       .then(r => r.json().catch(() => ({})))
       .then(data => {
         const co = data?.conversionOptions;
@@ -110,7 +111,7 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
   useEffect(() => {
     if (!settingsReady || options.voice === VOICE_LOADING) return;
     const t = setTimeout(() => {
-      fetch("/api/settings", {
+      fetch(apiUrl("/api/settings"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -184,7 +185,7 @@ export function CreateJobForm({ onSettingsLoaded }: { onSettingsLoaded?: () => v
 
         const res = await new Promise<Response>((resolve, reject) => {
           const xhr = new XMLHttpRequest();
-          xhr.open("POST", "/api/jobs/upload");
+          xhr.open("POST", apiUrl("/api/jobs/upload"));
           xhr.upload.addEventListener("progress", (e) => {
             if (e.lengthComputable) {
               setUploadProgress(Math.round((e.loaded / e.total) * 100));

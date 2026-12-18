@@ -13,7 +13,7 @@ ttscf version
 ttscf start
 ```
 
-`ttscf start` prints your clickable Cloud Shell HTTPS preview URL. The preview is private to your Google account.
+`ttscf start` prints your clickable Cloud Shell HTTPS preview URL. The preview is private to your Google account. The command builds the production UI and serves it directly from the API process, so no Vite dev server is needed at runtime.
 
 ## Manage the app
 

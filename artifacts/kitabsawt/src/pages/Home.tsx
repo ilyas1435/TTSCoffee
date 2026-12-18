@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "rea
 import { CreateJobForm } from "@/components/CreateJobForm";
 import { JobsSection } from "@/components/JobsSection";
 import { APP_VERSION } from "@/app-version";
+import { apiUrl } from "@/lib/api";
 import { Headphones, Moon, Sun, Pencil, Check, X } from "lucide-react";
 
 const FilesSection = lazy(async () => {
@@ -105,7 +106,7 @@ export function Home() {
   const [editingProfile, setEditingProfile] = useState(false);
 
   useEffect(() => {
-    fetch("/api/settings")
+    fetch(apiUrl("/api/settings"))
       .then(response => response.ok ? response.json() : null)
       .then(data => {
         if (data?.profileArchiveUrl) {
@@ -121,7 +122,7 @@ export function Home() {
     const nextUrl = profileDraft.trim();
     if (!/^https?:\/\//i.test(nextUrl)) return;
     try {
-      const response = await fetch("/api/settings", {
+      const response = await fetch(apiUrl("/api/settings"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ profileArchiveUrl: nextUrl }),

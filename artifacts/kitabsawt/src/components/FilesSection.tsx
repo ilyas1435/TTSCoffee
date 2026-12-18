@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Progress } from "@/components/ui/progress";
 import { formatBytes } from "@/lib/format";
+import { apiUrl } from "@/lib/api";
 import {
   FileAudio, Download, Trash2, Edit2, Archive, CheckSquare, Square,
   FolderArchive, Play, Pause, Loader2, Settings, ExternalLink,
@@ -29,7 +30,7 @@ function useArchiveSettings() {
   const [hasServerKeys, setHasServerKeys] = useState(false);
 
   useEffect(() => {
-    fetch("/api/settings")
+    fetch(apiUrl("/api/settings"))
       .then(response => response.ok ? response.json() : null)
       .then(data => {
         if (data?.hasArchiveKeys) setHasServerKeys(true);
@@ -38,7 +39,7 @@ function useArchiveSettings() {
   }, []);
 
   const save = async (ak: string, sk: string) => {
-    const response = await fetch("/api/settings", {
+    const response = await fetch(apiUrl("/api/settings"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ archiveAccessKey: ak.trim(), archiveSecretKey: sk.trim() }),
@@ -214,7 +215,7 @@ export function FilesSection() {
     setBulkArchiveDialog(p => ({ ...p, isOpen: false }));
 
     try {
-      const response = await fetch("/api/files/archive-batch", {
+      const response = await fetch(apiUrl("/api/files/archive-batch"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -243,7 +244,7 @@ export function FilesSection() {
     if (!confirm("Remove TXT files and temporary MP3 files unused for 30+ days? Completed files in your library will be kept.")) return;
     setCleaning(true);
     try {
-      const response = await fetch("/api/files/cleanup", {
+      const response = await fetch(apiUrl("/api/files/cleanup"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ olderThanDays: 30 }),
@@ -435,7 +436,7 @@ export function FilesSection() {
                       title={`Download (${formatBytes(file.size)})`}
                     >
                       <a
-                        href={`/api/files/${file.id}/download`}
+                        href={apiUrl(`/api/files/${file.id}/download`)}
                         target="_blank"
                         rel="noopener noreferrer"
                         aria-label={`Download ${file.name} (${formatBytes(file.size)})`}
@@ -485,7 +486,7 @@ export function FilesSection() {
                       controls
                       autoPlay
                       className="w-full h-9"
-                      src={`/api/files/${file.id}/stream`}
+                      src={apiUrl(`/api/files/${file.id}/stream`)}
                       onEnded={() => setPlayingId(null)}
                     />
                   </div>

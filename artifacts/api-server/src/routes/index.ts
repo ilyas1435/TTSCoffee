@@ -1,16 +1,20 @@
 import { Router, type IRouter } from "express";
 import healthRouter from "./health";
+import authRouter from "./auth";
 import voicesRouter from "./voices";
 import jobsRouter from "./jobs";
 import filesRouter from "./files";
 import settingsRouter from "./settings";
 import logsRouter from "./logs";
 import { store } from "@workspace/json-store";
+import { requireAuth } from "../lib/auth";
 import * as fs from "fs";
 
 const router: IRouter = Router();
 
 router.use(healthRouter);
+router.use("/auth", authRouter);
+router.use(requireAuth);
 router.use("/voices", voicesRouter);
 router.use("/jobs", jobsRouter);
 router.use("/files", filesRouter);

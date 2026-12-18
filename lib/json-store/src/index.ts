@@ -66,6 +66,9 @@ function hydrateSnapshot(value: unknown): StoreSnapshot {
     } as AudioFile)),
     settings: candidate.settings.map((setting) => ({
       ...setting,
+      passwordHash: setting.passwordHash ?? null,
+      passwordProtectionEnabled: setting.passwordProtectionEnabled ?? false,
+      authSecret: setting.authSecret ?? null,
       updatedAt: asDate(setting.updatedAt, "settings.updatedAt"),
     } as Settings)),
     activityLogs: candidate.activityLogs.map((log) => ({
@@ -313,6 +316,9 @@ export class JsonStore {
           geminiLanguage: "ar",
           archiveAccessKey: null,
           archiveSecretKey: null,
+          passwordHash: null,
+          passwordProtectionEnabled: false,
+          authSecret: null,
           updatedAt: new Date(),
         };
         snapshot.settings.push(setting);

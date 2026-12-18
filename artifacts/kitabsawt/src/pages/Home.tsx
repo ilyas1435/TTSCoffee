@@ -1,9 +1,11 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
 import { CreateJobForm } from "@/components/CreateJobForm";
 import { JobsSection } from "@/components/JobsSection";
+import { SettingsDialog } from "@/components/SettingsDialog";
 import { APP_VERSION } from "@/app-version";
 import { apiUrl } from "@/lib/api";
-import { Headphones, Moon, Sun, Pencil, Check, X } from "lucide-react";
+import { useAuth } from "@/lib/auth-context";
+import { Headphones, Moon, Sun, Pencil, Check, X, Settings, LogOut } from "lucide-react";
 
 const FilesSection = lazy(async () => {
   const module = await import("@/components/FilesSection");
@@ -89,7 +91,7 @@ function ThemeToggle() {
       onClick={toggleTheme}
       aria-label={isDark ? "Switch to light mode" : "Switch to dark mode"}
       title={isDark ? "Switch to light mode" : "Switch to dark mode"}
-      className="ml-auto inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border/70 bg-card/70 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border/70 bg-card/70 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     >
       {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
     </button>
@@ -99,6 +101,8 @@ function ThemeToggle() {
 const DEFAULT_PROFILE_ARCHIVE_URL = "https://archive.org/";
 
 export function Home() {
+  const auth = useAuth();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [profileUrl, setProfileUrl] = useState(
     () => localStorage.getItem("kitabsawt-profile-archive") || DEFAULT_PROFILE_ARCHIVE_URL,
   );
@@ -156,9 +160,33 @@ export function Home() {
           >
             v{APP_VERSION}
           </span>
-          <ThemeToggle />
+          <div className="ml-auto flex items-center gap-2">
+            {auth.enabled && auth.authenticated && (
+              <button
+                type="button"
+                onClick={() => void auth.logout()}
+                aria-label="Sign out"
+                title="Sign out"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border/70 bg-card/70 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <LogOut className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Open settings"
+              title="Settings"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border/70 bg-card/70 text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <Settings className="h-4 w-4" />
+            </button>
+            <ThemeToggle />
+          </div>
         </div>
       </header>
+
+      <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
 
       <main className="container mx-auto px-3 sm:px-4 pt-6 max-w-5xl space-y-5 animate-in fade-in slide-in-from-bottom-4 duration-500 ease-out">
         <CreateJobForm />

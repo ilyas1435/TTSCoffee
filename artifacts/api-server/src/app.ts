@@ -47,9 +47,13 @@ app.use(
     },
   }),
 );
+// Text jobs are sent as a single JSON body, so the default 100 KB Express
+// limit is far too small for long pasted texts.
+const requestBodyLimit = process.env["REQUEST_BODY_LIMIT"]?.trim() || "64mb";
+
 app.use(cors());
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(express.json({ limit: requestBodyLimit }));
+app.use(express.urlencoded({ extended: true, limit: requestBodyLimit }));
 
 app.use("/api", router);
 for (const prefix of extraBasePaths) app.use(`${prefix}api`, router);
@@ -82,5 +86,25 @@ if (uiAvailable) {
 } else {
   logger.warn({ uiDistDir }, "Built web UI not found; run the Vite build before starting the server");
 }
+
+app.use((err: any, req: any, res: any, next: any) => {
+  if (res.headersSent) {
+    next(err);
+    return;
+  }
+  const status = typeof err?.status === "number" ? err.status : 500;
+  if (status === 413) {
+    req.log?.warn({ err: err?.message }, "Request body too large");
+    res.status(413).json({
+      error:
+        err?.type === "entity.too.large"
+          ? `Request body is too large (limit ${requestBodyLimit}). Split the text into smaller files or jobs.`
+          : "Request body is too large",
+    });
+    return;
+  }
+  req.log?.error({ err }, "Unhandled request error");
+  res.status(status).json({ error: status === 400 ? "Invalid request body" : "Internal server error" });
+});
 
 export default app;
